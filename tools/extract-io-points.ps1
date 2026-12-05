@@ -11,7 +11,7 @@ Set-StrictMode -Version Latest
 # 否则在 worktree 里裸跑会写穿到另一个 checkout 的工作区。
 $repoRoot = (Get-Item -LiteralPath $PSScriptRoot).Parent.FullName
 if (-not $LegacyRoot) { $LegacyRoot = Join-Path $repoRoot "PCMotion" }
-if (-not $OutRoot)    { $OutRoot    = Join-Path $repoRoot "src\PCMotion.Core" }
+if (-not $OutRoot)    { $OutRoot    = Join-Path $repoRoot "src\MotionSimulator.Core" }
 
 function Get-EnumMembers {
     param([string]$File, [string]$Name)
@@ -131,12 +131,12 @@ $headerLines = @(
 )
 
 $files = @(
-    [pscustomobject]@{ Source = "UseDefine\Motion\INPUT.cs";     Enum = "INPUT";   Ns = "PCMotion.Core.Io";     Expected = 180; Target = "Io\INPUT.cs" },
-    [pscustomobject]@{ Source = "UseDefine\Motion\OUTPUT.cs";    Enum = "OUTPUT";  Ns = "PCMotion.Core.Io";     Expected = 108; Target = "Io\OUTPUT.cs" },
-    [pscustomobject]@{ Source = "UseDefine\Motion\AXIS.cs";      Enum = "AXIS";    Ns = "PCMotion.Core.Motion"; Expected = 1;   Target = "Motion\AXIS.cs" },
-    [pscustomobject]@{ Source = "UseDefine\Motion\ErrorCode.cs"; Enum = "ErrCode"; Ns = "PCMotion.Core.Alarms"; Expected = 15;  Target = "Alarms\LegacyEnums.cs" },
-    [pscustomobject]@{ Source = "UseDefine\Com\Com.cs";          Enum = "smname";  Ns = "PCMotion.Core.Alarms"; Expected = 2;   Target = "Alarms\LegacyEnums.cs" },
-    [pscustomobject]@{ Source = "UseDefine\Com\Com.cs";          Enum = "TCPName"; Ns = "PCMotion.Core.Alarms"; Expected = 4;   Target = "Alarms\LegacyEnums.cs" }
+    [pscustomobject]@{ Source = "UseDefine\Motion\INPUT.cs";     Enum = "INPUT";   Ns = "MotionSimulator.Core.Io";     Expected = 180; Target = "Io\INPUT.cs" },
+    [pscustomobject]@{ Source = "UseDefine\Motion\OUTPUT.cs";    Enum = "OUTPUT";  Ns = "MotionSimulator.Core.Io";     Expected = 108; Target = "Io\OUTPUT.cs" },
+    [pscustomobject]@{ Source = "UseDefine\Motion\AXIS.cs";      Enum = "AXIS";    Ns = "MotionSimulator.Core.Motion"; Expected = 1;   Target = "Motion\AXIS.cs" },
+    [pscustomobject]@{ Source = "UseDefine\Motion\ErrorCode.cs"; Enum = "ErrCode"; Ns = "MotionSimulator.Core.Alarms"; Expected = 15;  Target = "Alarms\LegacyEnums.cs" },
+    [pscustomobject]@{ Source = "UseDefine\Com\Com.cs";          Enum = "smname";  Ns = "MotionSimulator.Core.Alarms"; Expected = 2;   Target = "Alarms\LegacyEnums.cs" },
+    [pscustomobject]@{ Source = "UseDefine\Com\Com.cs";          Enum = "TCPName"; Ns = "MotionSimulator.Core.Alarms"; Expected = 4;   Target = "Alarms\LegacyEnums.cs" }
 )
 
 $targets = [ordered]@{}

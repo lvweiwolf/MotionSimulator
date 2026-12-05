@@ -1,5 +1,11 @@
 # SDD ledger — plan: docs/superpowers/plans/2026-11-30-runtime-mechanism-implementation.md
 
+> **命名变更（2026-12-05）**：本仓库已由 `PCMotionCore` 更名为 `MotionSimulator`，
+> 三个工程同步更名为 `MotionSimulator.*`。本文是更名前的历史记录，正文保留原样：
+> 文中的 `PCMotion.sln`、`PCMotion.Core`、`PCMotion.Simulation`、`PCMotion.Core.Tests`
+> 分别对应现名 `MotionSimulator.sln`、`MotionSimulator.Core`、`MotionSimulator.Simulation`、
+> `MotionSimulator.Core.Tests`；单独出现的 `PCMotion` 及 `PCMotion\...` 路径仍指遗留工程。
+
 ## Setup
 
 - Worktree: `E:\Git\LCD20261109\.agents\worktrees\runtime-mechanism-core`，分支 `runtime-mechanism-core`，基点 `0330a0f`（含计划文档）。

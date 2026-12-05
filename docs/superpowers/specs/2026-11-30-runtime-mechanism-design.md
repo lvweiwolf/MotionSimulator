@@ -1,5 +1,11 @@
 # 运控软件运行机制设计（重写基线）
 
+> **命名变更（2026-12-05）**：本仓库已由 `PCMotionCore` 更名为 `MotionSimulator`，
+> 三个工程同步更名为 `MotionSimulator.*`。本文是更名前的历史记录，正文保留原样：
+> 文中的 `PCMotion.sln`、`PCMotion.Core`、`PCMotion.Simulation`、`PCMotion.Core.Tests`
+> 分别对应现名 `MotionSimulator.sln`、`MotionSimulator.Core`、`MotionSimulator.Simulation`、
+> `MotionSimulator.Core.Tests`；单独出现的 `PCMotion` 及 `PCMotion\...` 路径仍指遗留工程。
+
 - 日期：2026-11-30
 - 状态：待评审
 - 范围：**只覆盖"整体运行机制"** —— 调度、状态推进、硬件抽象、时钟、报警停机、仿真。

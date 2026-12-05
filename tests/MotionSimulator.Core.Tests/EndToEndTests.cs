@@ -1,0 +1,190 @@
+using System;
+using System.Linq;
+using MotionSimulator.Core.Alarms;
+using MotionSimulator.Core.Io;
+using MotionSimulator.Core.Machine;
+using MotionSimulator.Core.Stations;
+using MotionSimulator.Simulation;
+using Xunit;
+
+public class EndToEndTests
+{
+    static ScenarioRunner NewScenario()
+    {
+        var r = new ScenarioRunner(20);
+        r.AddStation(new DummyStation(StationId.Pick, 1, INPUT.启动, OUTPUT.启动按钮灯));
+        r.AddStation(new DummyStation(StationId.LcdBelt1, 2, INPUT.启动, OUTPUT.LCD测试1_1光源开启));
+        r.Build();
+        return r;
+    }
+
+    [Fact]
+    public void FullCycle_ReachesAllStates_UnderOneVirtualSecond()
+    {
+        var r = NewScenario();
+        Assert.Equal(MachineState.Idle, r.Machine.Current);
+
+        r.Home();
+        Assert.Equal(MachineState.Ready, r.Machine.Current);
+
+        r.Start();
+        Assert.Equal(MachineState.Running, r.Machine.Current);
+        r.RunUntil(() => r.Clock.Now > TimeSpan.FromMilliseconds(300), 100);
+
+        // 报警 → Faulted（工站报警由报警中心置位，调度器下一拍检测到）
+        r.Alarms.Raise(TestAlarm(StationId.Pick, 0, 0));
+        r.Step();
+        Assert.Equal(MachineState.Faulted, r.Machine.Current);
+
+        // Faulted 只能回 Idle，且不能直接起机
+        Assert.True(r.Machine.TryTransition(MachineState.Idle, out _));
+        Assert.False(r.Machine.TryTransition(MachineState.Running, out _));
+
+        r.Alarms.Clear();
+        r.Home();
+        Assert.Equal(MachineState.Ready, r.Machine.Current);
+        r.Start();
+        Assert.Equal(MachineState.Running, r.Machine.Current);
+
+        r.Pause();
+        Assert.Equal(MachineState.Paused, r.Machine.Current);
+        r.Resume();
+        Assert.Equal(MachineState.Running, r.Machine.Current);
+
+        Assert.True(r.Clock.Now < TimeSpan.FromSeconds(1),
+            $"虚拟时间应小于 1 秒，实际 {r.Clock.Now}");
+    }
+
+    [Fact]
+    public void EmergencyStop_OverridesRunning_AndRequiresHoming()
+    {
+        var r = NewScenario();
+        r.Home(); r.Start();
+
+        r.Io.SetInput(INPUT.急停, false);
+        r.Step();
+        Assert.Equal(MachineState.EStopped, r.Machine.Current);
+
+        r.Io.SetInput(INPUT.急停, true);
+        r.Step();                                    // 释放沿，置 EmergencyReleased
+        Assert.True(r.Machine.EmergencyReleased);
+        Assert.Equal(MachineState.EStopped, r.Machine.Current);   // 不自动恢复
+
+        Assert.True(r.Machine.TryTransition(MachineState.Idle, out _));
+        Assert.False(r.Machine.TryTransition(MachineState.Running, out _));   // 必须先回原
+        r.Home();
+        Assert.Equal(MachineState.Ready, r.Machine.Current);
+    }
+
+    static AlarmRecord TestAlarm(StationId station, int lane, int step) => new AlarmRecord
+    {
+        Code = AlarmCatalog.AxisPositionFailed,
+        Message = "测试注入",
+        Station = station,
+        Lane = lane,
+        Step = step,
+        At = TimeSpan.Zero,
+        AxisPositions = new double[0],
+        InputSnapshot = new bool[0],
+        LegacyCode = 250
+    };
+
+    [Fact]
+    public void TwoRuns_ProduceIdenticalRecords()
+    {
+        var a = NewScenario(); a.Home(); a.Start();
+        a.RunUntil(() => a.StepRecords().Count > 100, 500);
+        a.Alarms.Raise(TestAlarm(StationId.Pick, 0, 0));
+        for (int i = 0; i < 5; i++) a.Step();
+
+        var b = NewScenario(); b.Home(); b.Start();
+        b.RunUntil(() => b.StepRecords().Count > 100, 500);
+        b.Alarms.Raise(TestAlarm(StationId.Pick, 0, 0));
+        for (int i = 0; i < 5; i++) b.Step();
+
+        // 两次运行的报警序列完全相同，累积记法也照样一致，纯比对分辨不出记法差别：
+        // "本拍新增"的定义就是一条报警只落在它出现的那一拍，必须单独钉住。
+        var withAlarm = a.StepRecords().Where(x => x.Alarms.Length > 0).ToArray();
+        Assert.True(withAlarm.Length == 1, "报警应只出现在新增它的那一拍，实际出现在 " + withAlarm.Length + " 拍（共 " + a.StepRecords().Count + " 拍记录）");
+        Assert.True(new ReplayPlayer(a.Recorder.Records).Matches(new ReplayPlayer(b.Recorder.Records)));
+    }
+
+    [Fact]
+    public void PauseResume_ContinuesFromCurrentStep()
+    {
+        var r = NewScenario();
+        r.Home(); r.Start();
+        r.Io.SetInput(INPUT.启动, true);
+        r.RunUntil(() => r.Io.ReadOutput(OUTPUT.启动按钮灯), 50);
+        var before = r.StepRecords().Last().Steps.ToArray();
+        Assert.Contains(before, s => s > 0);   // 前提：确实已经推进过步骤，且灯已亮
+        r.Pause();
+        // 安全输出必须在暂停当场熄灭：TurnOffAll 只写缓冲，不在这里提交就没有任何 tick 会替它提交。
+        Assert.False(r.Io.ReadOutput(OUTPUT.启动按钮灯));
+        r.Resume();
+        r.Step();                              // 恢复后再跑一拍
+        var after = r.StepRecords().Last().Steps.ToArray();
+
+        // B1：从当前步继续，不得回到 0 重头开始
+        for (int i = 0; i < before.Length; i++)
+            Assert.True(after[i] >= before[i], $"lane{i} 步骤从 {before[i]} 倒退到 {after[i]}");
+    }
+
+    [Fact]
+    public void Home_DoesNotBecomeReady_UntilEveryStationDone()
+    {
+        var r = new ScenarioRunner(20);
+        r.AddStation(new DummyStation(StationId.Pick, 1, INPUT.启动, OUTPUT.启动按钮灯));
+        r.AddStation(new DelayedHomeStation(StationId.LcdBelt1, 2, homeTicks: 50));
+        r.Build();
+
+        r.Machine.TryTransition(MachineState.Homing, out _);
+        foreach (var s in r.Stations) s.HomeReset(null);
+
+        for (int i = 0; i < 20; i++) r.Step();
+        Assert.False(r.Stations[1].IsHomeDone);
+        Assert.NotEqual(MachineState.Ready, r.Machine.Current);   // 慢站未完成，不得 Ready
+
+        for (int i = 0; i < 40; i++) r.Step();
+        Assert.True(r.Stations[1].IsHomeDone);
+        Assert.Equal(MachineState.Ready, r.Machine.Current);
+    }
+
+    [Fact]
+    public void Stations_FollowRegistryOrder()
+    {
+        // 注册表自称执行顺序的唯一权威，但没有任何机制强制实例数组遵循它：AddStation 可以按任意顺序调。
+        // 这条测试把"照 All 的顺序造站"这个用法钉住 —— 顺序错了不会报警，只会让整机节拍悄悄变掉。
+        var r = new ScenarioRunner(20);
+        foreach (var d in StationRegistry.All)
+            r.AddStation(new DummyStation(d.Id, d.Lanes, INPUT.启动, OUTPUT.启动按钮灯));
+        r.Build();
+
+        Assert.Equal(StationRegistry.All.Select(d => d.Id), r.Stations.Select(s => s.Id));
+        Assert.Equal(StationRegistry.TotalInstances, r.Stations.Sum(s => s.LaneCount));
+    }
+
+    [Fact]
+    public void Build_WithNoStations_IsRejected()
+    {
+        // 空工站集会让回原完成判据空真，整机第一拍就以"全部已回原"的假象进入待启动。
+        var r = new ScenarioRunner(20);
+        Assert.Throws<InvalidOperationException>(() => r.Build());
+    }
+
+    sealed class DelayedHomeStation : StepStationBase
+    {
+        readonly int _homeTicks;
+        int _remaining;
+        public DelayedHomeStation(StationId id, int lanes, int homeTicks) : base(id, lanes)
+        {
+            _homeTicks = homeTicks;
+            _remaining = homeTicks;
+        }
+        protected override void OnHomeReset(StationContext ctx) { _remaining = _homeTicks; }
+        protected override void OnTick(StationContext ctx)
+        {
+            if (_remaining-- <= 0) SetHomeDone(true);
+        }
+    }
+}

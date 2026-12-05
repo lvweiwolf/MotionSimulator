@@ -1,0 +1,231 @@
+using System;
+using System.Collections.Generic;
+using MotionSimulator.Core.Alarms;
+using MotionSimulator.Core.Io;
+using MotionSimulator.Core.Machine;
+using MotionSimulator.Core.Motion;
+using MotionSimulator.Core.Scheduling;
+using MotionSimulator.Core.Stations;
+using MotionSimulator.Simulation;
+using Xunit;
+
+public class ReplayTests
+{
+    static TickRecorder Sample()
+    {
+        var r = new TickRecorder();
+        r.Capture(0, TimeSpan.Zero, "Running", new[] { 10, 20 }, new[] { true, false }, new[] { false, true }, new string[0]);
+        r.Capture(1, TimeSpan.FromMilliseconds(20), "Running", new[] { 10, 30 }, new[] { true, false }, new[] { false, true }, new string[0]);
+        return r;
+    }
+
+    [Fact]
+    public void CapturesAllTicks()
+        => Assert.Equal(2, Sample().Records.Count);
+
+    [Fact]
+    public void JsonRoundTrip_PreservesEverything()
+    {
+        var a = Sample();
+        var b = TickRecorder.FromJsonLines(a.ToJsonLines());
+        Assert.True(new ReplayPlayer(a.Records).Matches(new ReplayPlayer(b.Records)));
+    }
+
+    // 只换第 0 条记录的一个字段，第 1 条保持原样：必须凑够与 Sample 相同的记录条数，
+    // 否则 Matches 在长度检查就返回 false，字段比较根本没跑，测试会变成恒真。
+    static TickRecorder DiffersAtTick0(long tick = 0, string state = "Running", int[] steps = null,
+        bool[] inputs = null, bool[] outputs = null, string[] alarms = null)
+    {
+        var r = new TickRecorder();
+        r.Capture(tick, TimeSpan.Zero, state,
+            steps ?? new[] { 10, 20 },
+            inputs ?? new[] { true, false },
+            outputs ?? new[] { false, true },
+            alarms ?? new string[0]);
+        r.Capture(1, TimeSpan.FromMilliseconds(20), "Running", new[] { 10, 30 }, new[] { true, false }, new[] { false, true }, new string[0]);
+        return r;
+    }
+
+    [Fact]
+    public void Matches_IdenticalSamples_Match()
+    {
+        // 少了这条，"永远返回 false"的 Matches 也能通过下面全部差异测试。
+        var a = new ReplayPlayer(Sample().Records);
+        var b = new ReplayPlayer(DiffersAtTick0().Records);
+        Assert.True(a.Matches(b));
+    }
+
+    [Fact]
+    public void Matches_DetectsTickDifference()
+    {
+        // 其余字段全同、只有 Tick 差一拍：这正是"两次运行步骤完全一样但节拍错位"的形态。
+        var a = new ReplayPlayer(Sample().Records);
+        Assert.False(a.Matches(new ReplayPlayer(DiffersAtTick0(tick: 5).Records)));
+    }
+
+    [Fact]
+    public void Matches_DetectsStateDifference()
+    {
+        var a = new ReplayPlayer(Sample().Records);
+        Assert.False(a.Matches(new ReplayPlayer(DiffersAtTick0(state: "Paused").Records)));
+    }
+
+    [Fact]
+    public void Matches_DetectsStepDifference()
+    {
+        var a = new ReplayPlayer(Sample().Records);
+        Assert.False(a.Matches(new ReplayPlayer(DiffersAtTick0(steps: new[] { 10, 99 }).Records)));
+    }
+
+    [Fact]
+    public void Matches_DetectsInputDifference()
+    {
+        var a = new ReplayPlayer(Sample().Records);
+        Assert.False(a.Matches(new ReplayPlayer(DiffersAtTick0(inputs: new[] { false, false }).Records)));
+    }
+
+    [Fact]
+    public void Matches_DetectsOutputDifference()
+    {
+        var a = new ReplayPlayer(Sample().Records);
+        Assert.False(a.Matches(new ReplayPlayer(DiffersAtTick0(outputs: new[] { true, true }).Records)));
+    }
+
+    [Fact]
+    public void Matches_DetectsAlarmDifference()
+    {
+        var a = new ReplayPlayer(Sample().Records);
+        Assert.False(a.Matches(new ReplayPlayer(DiffersAtTick0(alarms: new[] { "3004" }).Records)));
+    }
+
+    [Fact]
+    public void JsonRoundTrip_PreservesNow()
+    {
+        // Matches 不比 Now（它由 tick 决定），所以 Now 的序列化只能靠这条锁
+        var a = Sample();
+        var b = TickRecorder.FromJsonLines(a.ToJsonLines());
+        Assert.Equal(TimeSpan.FromMilliseconds(20), b.Records[1].Now);
+    }
+
+    [Fact]
+    public void JsonLine_IsSingleLinePerTick()
+    {
+        var lines = Sample().ToJsonLines().Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, lines.Length);
+        Assert.StartsWith("{\"tick\":0,", lines[0]);
+    }
+
+    [Fact]
+    public void JsonLine_UsesBareLineFeed()
+    {
+        // 用 AppendLine 会在 Windows 上产出 \r\n，同一份录制在两台机器上 diff 不同
+        Assert.DoesNotContain('\r', Sample().ToJsonLines());
+    }
+
+    // 以下补充用例：上面 9 条锁不住 Now 的格式、嵌在行中间的 "\n" 与事后篡改数组，
+    // 而这三项恰好是手写 JSON 最容易静默出错的地方。
+
+    [Fact]
+    public void JsonRoundTrip_PreservesNow_BeyondOneDay()
+    {
+        // hh 分量只有 0~23，25 小时会被回绕成 1 小时，两条 Now 不同的记录给出同一个 now
+        var r = new TickRecorder();
+        r.Capture(3, TimeSpan.FromHours(25) + TimeSpan.FromMilliseconds(7), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0]);
+        var b = TickRecorder.FromJsonLines(r.ToJsonLines());
+        Assert.Equal(TimeSpan.FromHours(25) + TimeSpan.FromMilliseconds(7), b.Records[0].Now);
+        Assert.Contains("\"now\":90000007,", r.ToJsonLines());
+    }
+
+    [Fact]
+    public void EmbeddedLineFeed_DoesNotSplitTheRecord()
+    {
+        // 只有行首的 '{' 才算新记录：字符串里的 '\n' 若被当成行分隔，一条记录会被劈成两半
+        var r = new TickRecorder();
+        r.Capture(0, TimeSpan.Zero, "Run\nning", new[] { 1 }, new[] { true }, new[] { false }, new string[0]);
+        var b = TickRecorder.FromJsonLines(r.ToJsonLines());
+        Assert.Single(b.Records);
+        Assert.Equal("Run\nning", b.Records[0].State);
+    }
+
+    [Fact]
+    public void Records_AreImmutableSnapshots()
+    {
+        // 调用方复用同一个缓冲区最终必然踩坑，必须拷贝入账；对外也不能给出可改写的数组
+        var steps = new[] { 1 };
+        var inputs = new[] { true };
+        var outputs = new[] { false };
+        var alarms = new[] { "3001" };
+        var r = new TickRecorder();
+        r.Capture(0, TimeSpan.Zero, "Running", steps, inputs, outputs, alarms);
+        steps[0] = 9;
+        inputs[0] = false;
+        outputs[0] = true;
+        alarms[0] = "9999";
+
+        var rec = r.Records[0];
+        Assert.Equal(1, rec.Steps[0]);
+        Assert.True(rec.Inputs[0]);
+        Assert.False(rec.Outputs[0]);
+        Assert.Equal("3001", rec.Alarms[0]);
+
+        // 记录器每次返回同一个 TickRecord，改它等于改录制本身，这是对外可写的既定边界，此处只锁调用方入参不被卷进去。
+        rec.Steps[0] = 7;
+        Assert.Equal(7, r.Records[0].Steps[0]);
+    }
+
+    sealed class ProbeStation : IStation
+    {
+        public StationId Id { get; }
+        public int LaneCount => 1;
+        public string DisplayName => Id.ToString();
+        public LaneState[] Lanes { get; } = new[] { new LaneState() };
+        public bool IsHomeDone => true;
+        public ProbeStation(StationId id) { Id = id; }
+        public void Init(StationContext ctx) { }
+        public void HomeReset(StationContext ctx) { }
+        public void Tick(StationContext ctx)
+        {
+            // 先读旧步骤再改：记录里存的必须是本拍跑完后的步骤
+            Lanes[0].Step = ctx.TickCount == 0 ? 1 : 2;
+            if (ctx.TickCount == 1)
+                ctx.RaiseAlarm(AlarmCatalog.AxisPositionFailed, "定位失败", 0, Lanes[0].Step, AXIS.PickY);
+        }
+        public void OnFault(StationContext ctx) { }
+        public void OnResume(StationContext ctx) { }
+    }
+
+    [Fact]
+    public void Recorder_FromScheduler_RecordsEveryTickAndReplaysCleanly()
+    {
+        var c = new VirtualClock();
+        var io = new SimulatedIoBus(new WiringMap());
+        io.SetInput(INPUT.急停, true);
+        var alarms = new AlarmCenter();
+        var stations = new IStation[] { new ProbeStation(StationId.Pick), new ProbeStation(StationId.NgBelt) };
+        var m = new MachinePhaseMachine();
+        Assert.True(m.TryTransition(MachineState.Homing, out _));
+        var sch = new TickScheduler(stations, io, new SimulatedMotionSystem(c), new ScriptedVision(c),
+            new ScriptedDeviceChannel(c), c, m, alarms, 20);
+
+        var rec = new TickRecorder();
+        for (int i = 0; i < 3; i++)
+            rec.Capture(sch, io, alarms, alarms.Records.Count);
+
+        Assert.Equal(3, rec.Records.Count);
+        Assert.Equal(new[] { 1, 1 }, rec.Records[0].Steps);
+        // 工站甲在第二拍报警：调度器当场停跑并 FaultAll，后面的工站乙这一拍没跑，步骤停留在上一拍的 1
+        Assert.Equal(new[] { 2, 1 }, rec.Records[1].Steps);
+        Assert.Equal(AlarmCatalog.LegacyCodeOf(AlarmCatalog.AxisPositionFailed, AXIS.PickY).ToString(),
+            Assert.Single(rec.Records[1].Alarms));
+        // 第三拍报警未清，整机已停站，OnFault 不再报警
+        Assert.Empty(rec.Records[2].Alarms);
+        Assert.Equal(MachineState.Faulted.ToString(), rec.Records[2].State);
+        Assert.True(rec.Records[1].Inputs[(int)INPUT.急停]);
+        Assert.Equal(TimeSpan.FromMilliseconds(40), rec.Records[2].Now);
+
+        var round = TickRecorder.FromJsonLines(rec.ToJsonLines());
+        Assert.True(new ReplayPlayer(rec.Records).Matches(new ReplayPlayer(round.Records)));
+        Assert.Equal(rec.Records[1].Alarms[0], round.Records[1].Alarms[0]);
+    }
+}

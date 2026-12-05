@@ -1,5 +1,11 @@
 # 整分支最终评审 — `runtime-mechanism-core`
 
+> **命名变更（2026-12-05）**：本仓库已由 `PCMotionCore` 更名为 `MotionSimulator`，
+> 三个工程同步更名为 `MotionSimulator.*`。本文是更名前的历史记录，正文保留原样：
+> 文中的 `PCMotion.sln`、`PCMotion.Core`、`PCMotion.Simulation`、`PCMotion.Core.Tests`
+> 分别对应现名 `MotionSimulator.sln`、`MotionSimulator.Core`、`MotionSimulator.Simulation`、
+> `MotionSimulator.Core.Tests`；单独出现的 `PCMotion` 及 `PCMotion\...` 路径仍指遗留工程。
+
 评审对象：`runtime-mechanism-core` @ `6c88094`（62 提交，含 15 个任务实现 + 15 次计划/规格同步修订）
 评审方式：通读全部生产源码与测试断言 + 7 次变异 + 5 个探针 + 遗留代码对照。评审期间未修改任何被跟踪文件。
 

@@ -1,0 +1,119 @@
+# AGENTS.md
+
+本文件是给在本仓库工作的编码代理（以及人类工程师）的项目上下文与硬约束。动手前先读第 1、2 节。
+
+## 1. 项目身份
+
+- **名称**：MotionSimulator
+- **前身**：PCMotionCore（2026-12-05 更名；工程、程序集、命名空间同步由 `PCMotion.*` 改为 `MotionSimulator.*`，外层目录 `PCMotionCore` → `MotionSimulator`）
+- **技术栈**：C# / .NET Framework 4.8 / LangVersion 7.3 / xUnit
+- **定位**：LCD 产线运控软件的**运行机制重制版**——确定性 tick 调度器、整机状态机、工站契约、报警中心、硬件抽象接口与整机仿真。
+- **当前范围**：只做运行机制。各工站的工艺逻辑（步骤划分、判据、节拍）、WinForms 操作界面、真实硬件适配均**不在**本仓库当前范围内，见设计文档 §9「与后续工作的接口」。
+
+## 2. 与 PCMotion 的关系（核心声明）
+
+**MotionSimulator 是参照遗留项目 PCMotion 的重制版本。**
+
+| 项 | 遗留 PCMotion | 本仓库 MotionSimulator |
+|---|---|---|
+| 位置 | `E:\Git\LCD20261109\PCMotion`（兄弟目录） | `E:\Git\LCD20261109\MotionSimulator` |
+| 形态 | 单工程 WinForms，约 8.3 万行 | 分层三工程 + 156 个单元测试 |
+| 角色 | **只读参照，不得修改** | 重制目标 |
+
+- 设计基线：`docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md`。
+- **照搬的是现场运行语义，不是实现方式。** spec §5 的 B1–B10 每条都必须有对应测试：
+  暂停/报警恢复后从当前步继续（不重头）、恢复时 `Wait()` 计时基准重设、回原完成才允许运行、
+  全部工站回原才算回原完成、安全门打开只记日志不报警、急停不可软件复位、报警时关闭安全输出、
+  轴定位失败重试一次后才报警、轴回原超时取参数表 `HomeTime`、非轴类报警码与遗留逐项一致。
+- **抛弃**的是遗留机制：`while (true)` 单线程轮询、`switch (RunStep)` 硬编码步骤、反射扫方法名注册、
+  静态硬件单例、直接读系统墙钟等待、全局布尔汤。
+- `INPUT`（180 点）/ `OUTPUT`（108 点）/ `AXIS` / 遗留枚举由 `tools/extract-io-points.ps1`
+  从 `PCMotion\UseDefine` 抽取生成，**不要手改**这几个文件。
+
+## 3. 硬约束（违反即回归）
+
+1. **框架版本**：net48 + C# 7.3，不得升级（Cognex VisionPro v59.2 只支持 .NET Framework）。
+2. **依赖方向**：`MotionSimulator.Simulation → MotionSimulator.Core`，单向。
+   - Core 的引用集合只允许 `mscorlib`、`System`、`System.Core`（`ArchitectureTests.Core_ReferencesOnly_BaseClassLibrary` 正面白名单）。
+   - Core 禁止 WinForms、`System.Drawing`、`Cognex.*`、`yu.Infrastructure`；禁止引用 Simulation。
+3. **确定性**：Core 不读墙钟。
+   - `DateTime` / `Stopwatch` 只允许出现在 `src/MotionSimulator.Core/Clock/SystemClock.cs`；
+     `TickScheduler` 里的 `Stopwatch` 仅做性能观测，不进记录、不参与业务分支。
+   - 时间一律来自 `IClock`、`StationContext.Now`、`ctx.Tick`。
+   - 禁止 `Random`；`Dictionary` 只做查找，枚举顺序不得影响行为。
+4. **单线程 tick**：不引入贯穿工站的 `async/await`，不做工站内多线程（spec §6 YAGNI）。
+5. **每 tick 原子**：`BeginSnapshot → Safety.Evaluate → Phase.Evaluate → 推工站 → axes.Poll → Commit → 推进时钟`；
+   只有 `Homing` / `Running` 推进工站。工站**禁止阻塞**——`StationContext` 不暴露 `Thread.Sleep` / `Task.Wait`，
+   用 API 形状让阻塞写不出来，而不是靠纪律。
+6. **改行为前先查 spec §5**：涉及暂停、回原、报警、急停、安全门的改动，先核对 B1–B10 对应测试。
+
+## 4. 目录结构
+
+```
+MotionSimulator/
+├── MotionSimulator.sln
+├── src/
+│   ├── MotionSimulator.Core/          # 机制核心，无 UI、无硬件依赖
+│   │   ├── Alarms/       AlarmCatalog, AlarmCenter, SafeOutputs, 遗留码表
+│   │   ├── Clock/        IClock, SystemClock
+│   │   ├── Devices/      IDeviceChannel, IDeviceJob
+│   │   ├── Io/           IIoBus, INPUT(180), OUTPUT(108，脚本生成)
+│   │   ├── Logging/      ILogSink, LogEntry, NullLogSink
+│   │   ├── Machine/      MachinePhaseMachine, MachineState, SafetyEvaluator
+│   │   ├── Motion/       IMotionSystem, AXIS, AxisFault
+│   │   ├── Scheduling/   TickScheduler, TickResult
+│   │   ├── Stations/     IStation, StepStationBase, StationContext, StationRegistry, LaneState
+│   │   └── Vision/       IVisionSystem, IVisionJob
+│   └── MotionSimulator.Simulation/    # 仿真实现
+│       ├── SimulatedIoBus, VirtualClock, SimulatedMotionSystem
+│       ├── ScriptedVision, ScriptedDeviceChannel
+│       ├── WiringMap, ScenarioRunner, DummyStation
+│       └── TickRecorder, ReplayPlayer
+├── tests/MotionSimulator.Core.Tests/  # xUnit，156 例
+├── tools/extract-io-points.ps1        # 从遗留 PCMotion 抽取 IO 点表
+└── docs/superpowers/                  # 设计规格 / 实施计划 / 实施台账 / 最终评审
+```
+
+## 5. 构建与验证
+
+```bash
+dotnet build MotionSimulator.sln
+dotnet test  MotionSimulator.sln --no-build
+```
+
+当前基线（2026-12-05）：**0 warning / 0 error，156 个测试全部通过，耗时 < 0.1 s**。
+
+- 改动 `src/` 后必须至少跑一次 `dotnet test`；改动 Core 的依赖或公开 API 形状后，必须重跑 `ArchitectureTests`。
+- `dotnet test -t:Rebuild` 不合法（MSB1008）。需要重建时先 `dotnet build -t:Rebuild`，再 `dotnet test --no-build`。
+
+## 6. 设计文档
+
+| 文件 | 作用 |
+|---|---|
+| `docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md` | 设计基线：遗留机制解剖、新机制、B1–B10、YAGNI、风险、验收标准 |
+| `docs/superpowers/plans/2026-11-30-runtime-mechanism-implementation.md` | T1–T15 实施计划 |
+| `docs/superpowers/implementation-log.md` | 实施台账（逐任务产出与测试数、变异验证记录） |
+| `docs/superpowers/final-review.md` | 整分支评审：C1/C2、I1–I5、Minor、7 个变异实测与 5 个探针 |
+
+历史文档中的 `PCMotion.sln` / `PCMotion.Core` / `PCMotion.Simulation` / `PCMotion.Core.Tests` 是更名前的旧名，
+对应现名 `MotionSimulator.*`；单独出现的 `PCMotion` 与 `PCMotion\...` 路径指遗留工程。
+历史正文保持原样，**不要**在历史文档里批量替换旧名。
+
+## 7. 工作约定
+
+- **测试先行**：本仓库按 TDD 建立，每个用例都做过变异验证（改坏实现后测试必须变红）。新增机制行为先写失败测试。
+- **不做范围外重构**：spec §6 明确不做 .NET 8、DI 容器、async 贯穿、流程 DSL、状态机生成器；扩大范围前先确认。
+- **IO 点表不要手改**：`Io/INPUT.cs`、`Io/OUTPUT.cs`、`Motion/AXIS.cs`、`Alarms/LegacyEnums.cs` 由
+  `tools/extract-io-points.ps1` 生成；改点表要重跑脚本并更新 `tests/MotionSimulator.Core.Tests/Golden/*.names.txt`。
+- **报警码**：非轴类码必须与遗留算术一致（B10，180 个 IO 点逐点比对）；轴类用稳定码并保留 `LegacyCode` 旧值。
+- **提交前**：`dotnet build` 与 `dotnet test` 全绿；提交信息用中文。
+
+## 8. 当前已核实的缺口（2026-12-05）
+
+接真实工站前仍需补齐，不要误以为机制已经完备：
+
+- **设备气压检测**（`INPUT.设备气压检测`）只存在于点表，Core 中无消费者——气压异常不会停机。
+- **`WiringMap` 仍是代码内硬编码表**（spec §4.6 要求独立配置文件），现场改接线表需要重新编译。
+- **B8 定位失败重试一次 / B2 恢复重设等待基准** 在 `StepStationBase` 尚无封装原语，只有 `LaneState.RetryCount` 字段。
+- **单站空转调试路径**未实现（spec §9）：`ScenarioRunner.Build()` 当前要求至少一个工站（空集合会抛异常）。
+- **UI 与真实硬件适配**（LTDMC / LS_EMC）尚未开始，属于本仓库范围之外。

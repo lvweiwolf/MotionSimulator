@@ -1,5 +1,11 @@
 # 运控软件运行机制 实施计划
 
+> **命名变更（2026-12-05）**：本仓库已由 `PCMotionCore` 更名为 `MotionSimulator`，
+> 三个工程同步更名为 `MotionSimulator.*`。本文是更名前的历史记录，正文保留原样：
+> 文中的 `PCMotion.sln`、`PCMotion.Core`、`PCMotion.Simulation`、`PCMotion.Core.Tests`
+> 分别对应现名 `MotionSimulator.sln`、`MotionSimulator.Core`、`MotionSimulator.Simulation`、
+> `MotionSimulator.Core.Tests`；单独出现的 `PCMotion` 及 `PCMotion\...` 路径仍指遗留工程。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 在不动遗留 `PCMotion` 工程的前提下，新建三个工程实现一套可独立运行、可仿真验证的运控运行机制（调度器 / 状态机 / 硬件抽象 / 报警 / 记录回放），让后续 15 个工站能逐个迁移且每个都能在无实机条件下被验证。
