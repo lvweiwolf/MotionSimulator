@@ -55,16 +55,16 @@ MotionSimulator/
 ├── MotionSimulator.sln
 ├── src/
 │   ├── MotionSimulator.Core/          # 机制核心，无 UI、无硬件依赖
-│   │   ├── Alarms/       AlarmCatalog, AlarmCenter, SafeOutputs, 遗留码表
-│   │   ├── Clock/        IClock, SystemClock
-│   │   ├── Devices/      IDeviceChannel, IDeviceJob
-│   │   ├── Io/           IIoBus, INPUT(180), OUTPUT(108，脚本生成)
-│   │   ├── Logging/      ILogSink, LogEntry, NullLogSink
-│   │   ├── Machine/      MachinePhaseMachine, MachineState, SafetyEvaluator
-│   │   ├── Motion/       IMotionSystem, AXIS, AxisFault
+│   │   ├── Alarms/       AlarmTypes, AlarmCatalog, AlarmCenter, SafeOutputs, LegacyAlarmCodes, LegacyEnums(脚本生成)
+│   │   ├── Clock/        SystemClock.cs（含 IClock；文件名受 §3 限定，接口不得另立文件）
+│   │   ├── Devices/      Devices.cs（IDeviceChannel, IDeviceJob）
+│   │   ├── Io/           IIoBus, INPUT(180，脚本生成), OUTPUT(108，脚本生成)
+│   │   ├── Logging/      Logging.cs（LogLevel, LogEntry, ILogSink, NullLogSink）
+│   │   ├── Machine/      MachineTypes, MachinePhaseMachine, SafetyEvaluator
+│   │   ├── Motion/       IMotionSystem（含 AxisFaultKind）, AXIS(脚本生成)
 │   │   ├── Scheduling/   TickScheduler, TickResult
-│   │   ├── Stations/     IStation, StepStationBase, StationContext, StationRegistry, LaneState
-│   │   └── Vision/       IVisionSystem, IVisionJob
+│   │   ├── Stations/     StationTypes, StepStationBase, StationContext, StationRegistry
+│   │   └── Vision/       Vision.cs（IVisionSystem, IVisionJob）
 │   └── MotionSimulator.Simulation/    # 仿真实现
 │       ├── SimulatedIoBus, VirtualClock, SimulatedMotionSystem
 │       ├── ScriptedVision, ScriptedDeviceChannel
