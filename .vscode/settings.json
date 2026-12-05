@@ -1,0 +1,24 @@
+{
+  // 让 C# Dev Kit 直接加载本解决方案，而不是去猜目录里有哪些工程。
+  "dotnet.defaultSolution": "MotionSimulator.sln",
+
+  // 注意：C# Dev Kit 11.12.6（2026-12）要求本机 .NET SDK >= 10.0.400，
+  // 而本机系统盘原只有 10.0.302。Dev Kit 已在 2026-12-05 自动把 10.0.404
+  // 安装到 C:\Program Files\dotnet，默认发现即可，无需再设置 dotnet.projectSdkPath。
+  // 若日后换机器只装了低版本 SDK，VSCode 会提示「无法为工作区选择兼容的 .NET SDK 主机」，
+  // 执行 C# Doctor 的安装动作或手动装 10.0.400+ 即可。此要求与本工程 net48 无关。
+
+  // 本仓库是 .NET Framework 4.8（net48）工程，且必须是 SDK 样式工程
+  // （<Project Sdk="Microsoft.NET.Sdk">）C# Dev Kit 才肯加载；
+  // 非 SDK 样式的旧工程会报「项目文件格式不受支持 / 未能加载项目」。
+
+  // 检索时跳过构建中间产物（资源管理器里仍可看到 bin\Debug 的产物）
+  "search.exclude": {
+    "**/obj": true,
+    "**/bin": true
+  },
+
+  // 仓库为 UTF-8；行尾沿用文件原有风格（.gitattributes 为 text=auto）
+  "files.encoding": "utf8",
+  "files.eol": "auto"
+}

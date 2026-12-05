@@ -1,0 +1,51 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "生成（Debug）",
+      "detail": "dotnet build MotionSimulator.sln（.NET Framework 4.8）",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "MotionSimulator.sln", "-v", "minimal", "--nologo"],
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    },
+    {
+      "label": "重新生成（Debug）",
+      "detail": "dotnet build -t:Rebuild，从零编译全部工程",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "MotionSimulator.sln", "-t:Rebuild", "-v", "minimal", "--nologo"],
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    },
+    {
+      "label": "生成（Release）",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "MotionSimulator.sln", "-c", "Release", "-v", "minimal", "--nologo"],
+      "problemMatcher": "$msCompile",
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    },
+    {
+      "label": "测试（全部）",
+      "detail": "先构建再跑 156 个 xUnit 测试（net48）",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["test", "MotionSimulator.sln", "--no-build", "-v", "minimal", "--nologo"],
+      "dependsOn": ["生成（Debug）"],
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    },
+    {
+      "label": "清理",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["clean", "MotionSimulator.sln", "--nologo"],
+      "problemMatcher": [],
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true }
+    }
+  ]
+}

@@ -6,7 +6,8 @@
 
 - **名称**：MotionSimulator
 - **前身**：PCMotionCore（2026-12-05 更名；工程、程序集、命名空间同步由 `PCMotion.*` 改为 `MotionSimulator.*`，外层目录 `PCMotionCore` → `MotionSimulator`）
-- **技术栈**：C# / .NET Framework 4.8 / LangVersion 7.3 / xUnit
+- **技术栈**：C# 7.3 / .NET Framework 4.8（`net48`）/ xUnit
+- **开发环境**：VSCode + C# Dev Kit；目标框架固定 .NET Framework 4.8，不得升级（见 §3 与 §5.1）
 - **定位**：LCD 产线运控软件的**运行机制重制版**——确定性 tick 调度器、整机状态机、工站契约、报警中心、硬件抽象接口与整机仿真。
 - **当前范围**：只做运行机制。各工站的工艺逻辑（步骤划分、判据、节拍）、WinForms 操作界面、真实硬件适配均**不在**本仓库当前范围内，见设计文档 §9「与后续工作的接口」。
 
@@ -74,7 +75,29 @@ MotionSimulator/
 └── docs/superpowers/                  # 设计规格 / 实施计划 / 实施台账 / 最终评审
 ```
 
-## 5. 构建与验证
+## 5. 开发环境与验证
+
+### 5.1 VSCode 加载（硬要求）
+
+本仓库固定用 **VSCode + C# Dev Kit** 开发，目标框架固定 **.NET Framework 4.8（`net48`）**。
+
+- **打开方式**：在 VSCode 里打开 `MotionSimulator` 文件夹（不是父目录）。C# Dev Kit 依据 `.vscode/settings.json`
+  的 `dotnet.defaultSolution` 加载 `MotionSimulator.sln`，不应手动逐个添加工程。
+- **必需扩展**：`ms-dotnettools.csdevkit`、`ms-dotnettools.csharp`（`.vscode/extensions.json` 已推荐）。
+- **加载前提（最常踩的坑）**：工程必须是 SDK 样式（`<Project Sdk="Microsoft.NET.Sdk">`），
+  否则 C# Dev Kit 报「项目文件格式不受支持 / 未能加载项目」。本仓库三个工程均满足，新增工程也必须保持 SDK 样式。
+- **.NET SDK 版本要求（2026-12 实测）**：C# Dev Kit 11.12.6 要求本机 .NET SDK **≥ 10.0.400**；
+  低于该版本时其日志报「选择了 SDK 10.0.302，早于支持的最低 SDK 10.0.400 / 无法为工作区选择兼容的 .NET SDK 主机」，
+  工程加载被暂停。此要求与工程的 net48 无关（用任意 10.x SDK 构建 net48 都可以）；SDK 偏旧时按 C# Doctor 提示升级即可。
+  本机已由 Dev Kit 自动把 10.0.404 装到 `C:\Program Files\dotnet`，加载 3/3 工程成功。
+- **.NET Framework 4.8 环境**：编译需要 4.8 参考程序集
+  （`C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8`），
+  运行时需要 4.8 或更高（当前机器为 4.8.1）。缺参考程序集时 `dotnet build` 会报找不到 `mscorlib` 类型。
+- **操作入口**：`Ctrl+Shift+B` 跑默认任务「生成（Debug）」；「测试（全部）」任务先构建再跑 156 个测试；
+  调试单个测试用 Testing 面板的 Debug Test。本项目是类库（无启动入口），因此不提供 `launch.json`，也不要为 F5 伪造入口。
+- 任务定义见 `.vscode/tasks.json`，其命令与下面命令行完全一致。
+
+### 5.2 命令行构建与验证
 
 ```bash
 dotnet build MotionSimulator.sln
