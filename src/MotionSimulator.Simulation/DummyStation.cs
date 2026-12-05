@@ -9,11 +9,19 @@ namespace MotionSimulator.Simulation
     /// </summary>
     public class DummyStation : StepStationBase
     {
-        const int StepWaitTrigger = 0;
-        const int StepRaise = 10;
-        const int StepHold = 20;
-        const int StepClear = 30;
-        const int StepDone = 40;
+        /// <summary>
+        /// 步骤号集中声明为枚举。遗留工程用的是散落的裸整数，新增一步要人工挑一个不冲突的数字，
+        /// 撞号了编译器也不报——换成枚举后至少能在评审和重复值测试里被看见。
+        /// 显式写死数值：现场日志与回放记录里是整数，改值会让历史记录对不上。
+        /// </summary>
+        public enum Steps : int
+        {
+            WaitTrigger = 0,
+            Raise = 10,
+            Hold = 20,
+            Clear = 30,
+            Done = 40
+        }
 
         readonly INPUT _trigger;
         readonly OUTPUT _response;
@@ -34,23 +42,23 @@ namespace MotionSimulator.Simulation
         {
             for (int i = 0; i < Lanes.Length; i++)
             {
-                switch (Lanes[i].Step)
+                switch ((Steps)Lanes[i].Step)
                 {
-                    case StepWaitTrigger:
+                    case Steps.WaitTrigger:
                         if (ctx.In(_trigger))
-                            Goto(i, StepRaise);
+                            Goto(i, (int)Steps.Raise);
                         break;
-                    case StepRaise:
+                    case Steps.Raise:
                         ctx.Out(_response, true);
-                        Goto(i, StepHold);
+                        Goto(i, (int)Steps.Hold);
                         break;
-                    case StepHold:
+                    case Steps.Hold:
                         if (StepElapsed(ctx, i, 200))
-                            Goto(i, StepClear);
+                            Goto(i, (int)Steps.Clear);
                         break;
-                    case StepClear:
+                    case Steps.Clear:
                         ctx.Out(_response, false);
-                        Goto(i, StepDone);
+                        Goto(i, (int)Steps.Done);
                         break;
                 }
             }

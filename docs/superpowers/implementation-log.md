@@ -547,3 +547,35 @@ Recorder.Capture(Scheduler, Io, Alarms, alarmCountBeforeTick);
 
 ### 收尾测试数
 147 → **156**（+4 门与回原中断、+1 启动前 Idle 转换、+1 零工站、+1 输出差异、+1 相同样本匹配、+1 引用白名单）。四组新变异全部变红并已还原复跑。
+
+---
+
+## 2026-12-05 补记：步骤跳转追踪与步骤枚举
+
+spec §4.4 承诺「基类补上步骤计时/超时/跳转追踪」「每站把裸数字换成 `enum Steps : int`」，
+此前只落地了步骤计时与超时，跳转追踪与枚举两项缺失。本次补齐。
+
+### 新增 `StepTransition` 与 `RecentTransitions`
+
+`StepStationBase` 为每条流道维护一个容量 8 的环形缓冲，`Goto` 与「子类直接写 `Lanes[i].Step`」
+两条路径都会记录 `From`/`To`/`AtTick`/`ElapsedTicks`。同号 `Goto`（只重置计时）不算跳转，不记录。
+`HomeReset` 清空历史。`RecentTransitions` 返回拷贝，调用方拿不到内部缓冲。
+
+### `DummyStation` 步骤号改为枚举
+
+`const int Step*` → `enum Steps : int`，显式写死数值（现场日志与回放记录里是整数，改值会让历史对不上）。
+新增重复值测试：`const int` 撞号编译器不报，枚举至少能被测试抓住。
+
+### 明确不改的部分
+
+工站步骤**不改为状态机**。整机层 `MachinePhaseMachine` 已经是转换表状态机，那层需要「非法转换必须被拒绝」；
+工站步骤跳转是工艺表达（重试回跳、跨段跳转都合法），转换表会退化成随时要破例的约束。
+spec §4.4 与 §6 YAGNI 的原判断成立，本次只是把承诺的框架改进补齐。
+
+### 测试数
+156 → **165**（+8 跳转追踪、+1 枚举重复值）。五组变异全部变红并已还原复跑：
+停留时长恒 0 → `Goto_RecordsElapsedTicksInPreviousStep` 红；
+环形缓冲不推进队头 → `History_KeepsOnlyMostRecent_AndStaysInOrder` 红；
+同号 `Goto` 也记录 → `Goto_SameStep_DoesNotRecordTransition` 红；
+`HomeReset` 不清历史 → `HomeReset_ClearsHistory` 红；
+枚举加撞号值 → `DummyStation_StepEnum_HasNoDuplicateValues` 红。

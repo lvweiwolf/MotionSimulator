@@ -498,6 +498,13 @@ public abstract class StepStationBase : IStation
 **改进的是框架，不是写法**：每站把裸数字换成 `enum Steps : int`（机械、可审、可 diff），
 基类补上步骤计时/超时/跳转追踪。
 
+> 落地状态（2026-12-05）：已实现。`StepStationBase.RecentTransitions(lane)` 返回该流道最近
+> `TransitionCapacity`（8）次跳转，每条含 `From`/`To`/`AtTick`/`ElapsedTicks`；`Goto` 与
+> 子类直接写 `Lanes[i].Step` 两条路径都会记录，`HomeReset` 清空。`DummyStation` 的步骤号已改为
+> `enum Steps : int`，并有重复值测试兜底。
+> **不改为状态机**：工站步骤跳转是工艺表达（重试回跳、跨段跳转都合法），转换表会退化成随时要破例的约束；
+> 整机层的 `MachinePhaseMachine` 才是需要"非法转换必须被拒绝"的地方，它已经是转换表状态机。
+
 ### 4.5 时钟与等待
 
 ```csharp
@@ -774,7 +781,7 @@ B10 是**必须逐项核对**的：把遗留的算术规则跑一遍生成完整
 
 1. **可构建**：`PCMotion.Core`、`PCMotion.Simulation`、`PCMotion.Core.Tests` 三个工程编译通过，
    且 `PCMotion.Core` 不引用 WinForms、不引用 Cognex、不引用 `yu.Infrastructure`、不出现 `DateTime.Now`。
-2. **可测试**：**156 个单元测试**覆盖 tick 调度、状态机转换、报警生命周期、时钟快进、
+2. **可测试**：**165 个单元测试**覆盖 tick 调度、状态机转换、报警生命周期、时钟快进、
    IO 快照/提交、轴运动模型、视觉与设备通道、工站契约、安全评估、回放录制与比对、端到端场景。
    每条测试都做过变异验证（改掉被测代码后该测试必须变红）。
 3. **可跑通**：一个仿真场景驱动整机走完

@@ -1,4 +1,4 @@
-﻿namespace MotionSimulator.Core.Stations
+namespace MotionSimulator.Core.Stations
 {
     public enum StationId
     {
@@ -17,6 +17,30 @@
         public long StepEnteredTick;
 
         public int RetryCount;
+    }
+
+    /// <summary>
+    /// 一次步骤跳转的记录。现场排查"为什么卡在这步"时，光看当前步号不够——
+    /// 还需要知道从哪来、在上一步停了多久、是第几拍跳的。
+    /// </summary>
+    public struct StepTransition
+    {
+        public readonly int From;
+        public readonly int To;
+
+        /// <summary>跳转发生在工站自己的第几拍。</summary>
+        public readonly long AtTick;
+
+        /// <summary>在 <see cref="From"/> 步一共停留了多少拍。</summary>
+        public readonly long ElapsedTicks;
+
+        public StepTransition(int from, int to, long atTick, long elapsedTicks)
+        {
+            From = from;
+            To = to;
+            AtTick = atTick;
+            ElapsedTicks = elapsedTicks;
+        }
     }
 
     public sealed class StationDescriptor

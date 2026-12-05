@@ -11,9 +11,15 @@ namespace MotionSimulator.Core.Stations
     /// </summary>
     public abstract class StepStationBase : IStation
     {
+        /// <summary>每条流道保留的最近跳转记录条数。够现场看"最近几次为什么走到这里"，又不至于撑爆内存。</summary>
+        public const int TransitionCapacity = 8;
+
         readonly StationId _id;
         readonly int _laneCount;
         readonly Dictionary<string, long> _waits = new Dictionary<string, long>();
+        readonly StepTransition[][] _history;
+        readonly int[] _historyCount;
+        readonly int[] _historyHead;
         long _stationTicks;
         int[] _lastStep;
         bool _homeDone;
@@ -25,6 +31,9 @@ namespace MotionSimulator.Core.Stations
                 throw new ArgumentOutOfRangeException("laneCount", laneCount, "流道数必须为正。");
             _id = id;
             _laneCount = laneCount;
+            _history = new StepTransition[laneCount][];
+            _historyCount = new int[laneCount];
+            _historyHead = new int[laneCount];
         }
 
         public StationId Id
@@ -70,9 +79,30 @@ namespace MotionSimulator.Core.Stations
                 Lanes[i].RetryCount = 0;
                 Lanes[i].StepEnteredTick = 0;
                 _lastStep[i] = 0;
+                _historyCount[i] = 0;
+                _historyHead[i] = 0;
             }
             SetHomeDone(false);
             OnHomeReset(ctx);
+        }
+
+        /// <summary>
+        /// 某条流道最近的步骤跳转，按时间从旧到新排列。回原会清空历史。
+        /// </summary>
+        public IReadOnlyList<StepTransition> RecentTransitions(int lane)
+        {
+            CheckLane(lane);
+            var buffer = _history[lane];
+            var count = _historyCount[lane];
+            if (count == 0)
+                return new StepTransition[0];
+
+            // 环形缓冲：_historyHead 指向最旧一条。拷贝成新数组，调用方拿不到内部缓冲。
+            var result = new StepTransition[count];
+            var capacity = buffer.Length;
+            for (int i = 0; i < count; i++)
+                result[i] = buffer[(_historyHead[lane] + i) % capacity];
+            return result;
         }
 
         public void Tick(StationContext ctx)
@@ -83,6 +113,8 @@ namespace MotionSimulator.Core.Stations
             {
                 if (Lanes[i].Step == _lastStep[i])
                     continue;
+                // 子类绕过 Goto 直接写 Step 时也要留下历史，否则真实工站混用两种写法就会漏一半。
+                RecordTransition(i, _lastStep[i], Lanes[i].Step, Lanes[i].StepEnteredTick);
                 Lanes[i].StepEnteredTick = _stationTicks;
                 _lastStep[i] = Lanes[i].Step;
             }
@@ -155,9 +187,38 @@ namespace MotionSimulator.Core.Stations
         protected void Goto(int lane, int step)
         {
             CheckLane(lane);
+            var from = Lanes[lane].Step;
+            if (from != step)
+                RecordTransition(lane, from, step, Lanes[lane].StepEnteredTick);
             Lanes[lane].Step = step;
             Lanes[lane].StepEnteredTick = _stationTicks;
             _lastStep[lane] = step;
+        }
+
+        /// <summary>
+        /// 追加一条跳转记录。同号跳转（只重置计时）不算跳转，由调用方先行过滤。
+        /// </summary>
+        void RecordTransition(int lane, int from, int to, long enteredTick)
+        {
+            var buffer = _history[lane];
+            if (buffer == null)
+            {
+                buffer = new StepTransition[TransitionCapacity];
+                _history[lane] = buffer;
+            }
+
+            var transition = new StepTransition(from, to, _stationTicks, _stationTicks - enteredTick);
+
+            if (_historyCount[lane] < TransitionCapacity)
+            {
+                buffer[(_historyHead[lane] + _historyCount[lane]) % TransitionCapacity] = transition;
+                _historyCount[lane]++;
+                return;
+            }
+
+            // 满了：覆盖最旧一条并前移队头，保证读出顺序仍是旧 -> 新。
+            buffer[_historyHead[lane]] = transition;
+            _historyHead[lane] = (_historyHead[lane] + 1) % TransitionCapacity;
         }
 
         protected void SetHomeDone(bool done)
