@@ -3,6 +3,37 @@ using MotionSimulator.Core.Stations;
 
 namespace MotionSimulator.Core.Alarms
 {
+    public enum AlarmCategory
+    {
+        Io,
+        Scan,
+        Business,
+        Comm,
+        Axis
+    }
+
+    /// <summary>报警登记项。取代遗留工程中由调用现场拼字符串的报警文本。</summary>
+    public readonly struct AlarmCode
+    {
+        public AlarmCode(int value, AlarmCategory category, string text)
+        {
+            Value = value;
+            Category = category;
+            Text = text;
+        }
+
+        public int Value { get; }
+
+        public AlarmCategory Category { get; }
+
+        public string Text { get; }
+
+        public override string ToString()
+        {
+            return Value + " " + Text;
+        }
+    }
+
     /// <summary>一次报警发生的现场快照：哪个站、哪条道、哪一步、什么位置、什么 IO 状态。</summary>
     public class AlarmRecord
     {

@@ -44,50 +44,43 @@
 
 ## 文件结构
 
+> 2026-12-05 更新：初版按「一类型一文件」列出 63 个文件，实现时严格照此落地，导致大量
+> 只含一个枚举或一个 7 行接口的文件。经合并（纯声明文件归拢到同模块单文件、接口与唯一实现同文件、
+> 测试按模块聚合）后为 **45 个手写 .cs**（src 34 + tests 11），用例数与行为不变。
+> 下方为合并后的结构；工程与命名空间仍沿用初版的 `PCMotion.*` 旧名，现名见 `AGENTS.md` §1。
+
 ```
 E:\Git\LCD20261109\
-  PCMotion.sln                          修改：加入 3 个新工程
+  MotionSimulator.sln                   3 个工程
   src\
-    PCMotion.Core\
-      PCMotion.Core.csproj
-      Clock\IClock.cs
-      Clock\SystemClock.cs
+    MotionSimulator.Core\
+      MotionSimulator.Core.csproj
+      Clock\SystemClock.cs               SystemClock + IClock（AGENTS.md 限定该文件名，接口不得另立文件）
       Io\INPUT.cs                       生成：180 项
       Io\OUTPUT.cs                      生成：108 项
       Io\IIoBus.cs
       Motion\AXIS.cs                    生成：1 项
-      Motion\AxisFault.cs
-      Motion\IMotionSystem.cs
-      Vision\IVisionSystem.cs
-      Vision\IVisionJob.cs
-      Devices\IDeviceChannel.cs
-      Devices\IDeviceJob.cs
-      Stations\StationId.cs
-      Stations\LaneState.cs
-      Stations\IStation.cs
+      Motion\IMotionSystem.cs            IMotionSystem + AxisFaultKind
+      Vision\Vision.cs                   IVisionSystem + IVisionJob
+      Devices\Devices.cs                 IDeviceChannel + IDeviceJob
+      Stations\StationTypes.cs           StationId + LaneState + StationDescriptor + IStation
       Stations\StationContext.cs
       Stations\StepStationBase.cs
-      Stations\StationDescriptor.cs
       Stations\StationRegistry.cs
-      Machine\MachineState.cs
+      Machine\MachineTypes.cs            MachineState + SafetyResult + ISafetyEvaluator
       Machine\MachinePhaseMachine.cs
       Machine\SafetyEvaluator.cs
-      Alarms\AlarmCategory.cs
-      Alarms\AlarmCode.cs
-      Alarms\AlarmRecord.cs
+      Alarms\AlarmTypes.cs               AlarmCategory + AlarmCode + AlarmRecord
       Alarms\LegacyEnums.cs              生成：ErrCode(15) / smname(2) / TCPName(4)
       Alarms\LegacyAlarmCodes.cs         遗留算术规则复现器（B10 对照用）
       Alarms\AlarmCatalog.cs
       Alarms\AlarmCenter.cs
       Alarms\SafeOutputs.cs
-      Logging\LogLevel.cs
-      Logging\LogEntry.cs
-      Logging\ILogSink.cs
-      Logging\NullLogSink.cs
+      Logging\Logging.cs                 LogLevel + LogEntry + ILogSink + NullLogSink
       Scheduling\TickResult.cs
       Scheduling\TickScheduler.cs
-    PCMotion.Simulation\
-      PCMotion.Simulation.csproj
+    MotionSimulator.Simulation\
+      MotionSimulator.Simulation.csproj
       VirtualClock.cs
       WiringMap.cs
       SimulatedIoBus.cs
@@ -99,26 +92,27 @@ E:\Git\LCD20261109\
       DummyStation.cs
       ScenarioRunner.cs
   tests\
-    PCMotion.Core.Tests\
-      PCMotion.Core.Tests.csproj
+    MotionSimulator.Core.Tests\
+      MotionSimulator.Core.Tests.csproj
       ArchitectureTests.cs
-      EnumExtractionTests.cs
-      ClockTests.cs
+      DataIntegrityTests.cs              点表黄金文件 + 工站注册表顺序
+      HardwareTests.cs                   Clock + Motion + Vision/Devices
       MachinePhaseMachineTests.cs
       AlarmTests.cs
       IoBusTests.cs
-      MotionTests.cs
-      StationContractTests.cs
+      StationContractTests.cs            IStation 契约 + DummyStation
       SchedulerTests.cs
-      RegistryTests.cs
       SafetyTests.cs
       ReplayTests.cs
-      DummyStationTests.cs
       EndToEndTests.cs
-      VisionDeviceTests.cs
   tools\
     extract-io-points.ps1
 ```
+
+**文件粒度约定（合并后新增）**：新建文件前先看同目录是否已有同模块文件。
+接口 + 唯一实现、枚举 + 其数据载体，放同一文件；只有出现第二个实现或文件超过约 300 行时才拆。
+脚本生成的 4 个文件（`Io\INPUT.cs`、`Io\OUTPUT.cs`、`Motion\AXIS.cs`、`Alarms\LegacyEnums.cs`）不受此约束，不得手改。
+
 
 ---
 

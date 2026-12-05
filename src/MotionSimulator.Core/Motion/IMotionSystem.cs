@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 
 namespace MotionSimulator.Core.Motion
 {
@@ -57,5 +57,11 @@ namespace MotionSimulator.Core.Motion
         /// 与 <c>IVisionSystem.Poll()</c> / <c>IDeviceChannel.Poll()</c> 同形，调度器才能统一驱动三个硬件子系统。
         /// </summary>
         void Poll();
+    }
+
+    public enum AxisFaultKind
+    {
+        None, HomeStartFailed, HomeTimeout, HomeSensorMissing,
+        PositionFailed, LimitHit, DriveAlarm
     }
 }
