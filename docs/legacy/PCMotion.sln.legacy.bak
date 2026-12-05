@@ -1,0 +1,28 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.14.37531.7 d17.14
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PCMotion", "PCMotion\PCMotion.csproj", "{57501764-3CF5-4AD4-A530-4101AC8D04DC}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{57501764-3CF5-4AD4-A530-4101AC8D04DC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{57501764-3CF5-4AD4-A530-4101AC8D04DC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{57501764-3CF5-4AD4-A530-4101AC8D04DC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{57501764-3CF5-4AD4-A530-4101AC8D04DC}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {F5E35C91-5420-4FE8-9959-61D9D322D1BB}
+	EndGlobalSection
+	GlobalSection(Performance) = preSolution
+		HasPerformanceSessions = true
+	EndGlobalSection
+EndGlobal

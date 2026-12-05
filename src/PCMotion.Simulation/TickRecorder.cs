@@ -1,0 +1,357 @@
+using System;
+using System.Collections.Generic;
+using System.Text;
+using PCMotion.Core.Alarms;
+using PCMotion.Core.Io;
+using PCMotion.Core.Scheduling;
+using PCMotion.Core.Stations;
+
+namespace PCMotion.Simulation
+{
+    /// <summary>
+    /// 一个 tick 的观测快照。数组都是拷贝出来的：调用方通常复用同一批缓冲区填步骤与 IO，
+    /// 直接持有原数组会让整份录制指向最后一次写入的内容。
+    /// </summary>
+    public sealed class TickRecord
+    {
+        public TickRecord(long tick, TimeSpan now, string state, int[] steps, bool[] inputs, bool[] outputs, string[] alarms)
+        {
+            Tick = tick;
+            Now = now;
+            State = state;
+            Steps = steps == null ? new int[0] : (int[])steps.Clone();
+            Inputs = inputs == null ? new bool[0] : (bool[])inputs.Clone();
+            Outputs = outputs == null ? new bool[0] : (bool[])outputs.Clone();
+            Alarms = alarms == null ? new string[0] : (string[])alarms.Clone();
+        }
+
+        public long Tick { get; }
+
+        public TimeSpan Now { get; }
+
+        public string State { get; }
+
+        /// <summary>按工站添加顺序 × 流道展平。工站 id 枚举序是可以与之合法分叉的声明序，不能拿来排序。</summary>
+        public int[] Steps { get; }
+
+        public bool[] Inputs { get; }
+
+        public bool[] Outputs { get; }
+
+        /// <summary>遗留报警码（如 "3004"），不是消息文本。</summary>
+        public string[] Alarms { get; }
+    }
+
+    /// <summary>
+    /// 逐 tick 记录器。JSON 手写拼接而不引序列化库：net48 上 System.Text.Json 要额外的 NuGet 包，
+    /// 而格式必须逐字节可控——录制文件进版本库、跨机器 diff 比对，任何库的默认行为变化都会污染历史。
+    /// </summary>
+    public sealed class TickRecorder
+    {
+        readonly List<TickRecord> _records = new List<TickRecord>();
+
+        public IReadOnlyList<TickRecord> Records
+        {
+            get { return _records; }
+        }
+
+        public void Capture(long tick, TimeSpan now, string state, int[] steps, bool[] inputs, bool[] outputs, string[] alarms)
+        {
+            _records.Add(new TickRecord(tick, now, state, steps, inputs, outputs, alarms));
+        }
+
+        /// <summary>记一拍整机观测：TickResult 给 tick/时间/状态，调用方给工站步骤、IO 镜像与报警。</summary>
+        public void Capture(TickResult result, int[] steps, bool[] inputs, bool[] outputs, string[] alarms)
+        {
+            if (result == null)
+                throw new ArgumentNullException(nameof(result));
+            Capture(result.Tick, result.Now, result.State.ToString(), steps, inputs, outputs, alarms);
+        }
+
+        /// <summary>
+        /// 记一拍整机观测：工站步骤按数组顺序 × 流道展平，IO 镜像直接读总线（调用方须在 Commit 之后调用）。
+        /// 报警只取本拍新增的（快照 <paramref name="alarmCountBeforeTick"/> 之后的部分）：报警中心不去重，
+        /// 整份 Records 每拍重记一次，一条报警就会在它之后的每一拍里重复出现，比对时噪音比信号多。
+        /// </summary>
+        public void Capture(TickScheduler scheduler, IIoBus io, AlarmCenter alarms, int alarmCountBeforeTick)
+        {
+            if (scheduler == null)
+                throw new ArgumentNullException(nameof(scheduler));
+            if (io == null)
+                throw new ArgumentNullException(nameof(io));
+            if (alarms == null)
+                throw new ArgumentNullException(nameof(alarms));
+            if (alarmCountBeforeTick < 0 || alarmCountBeforeTick > alarms.Records.Count)
+                throw new ArgumentOutOfRangeException("alarmCountBeforeTick", alarmCountBeforeTick, "报警快照位置超出已有记录数。");
+
+            var result = scheduler.Tick();
+            var stationSteps = new List<int>();
+            for (int s = 0; s < scheduler.Stations.Count; s++)
+            {
+                var lanes = scheduler.Stations[s].Lanes;
+                for (int lane = 0; lane < lanes.Length; lane++)
+                    stationSteps.Add(lanes[lane].Step);
+            }
+
+            var inputPoints = (INPUT[])Enum.GetValues(typeof(INPUT));
+            var ioInputs = new bool[inputPoints.Length];
+            for (int i = 0; i < inputPoints.Length; i++)
+                ioInputs[i] = io.Read(inputPoints[i]);
+
+            var outputPoints = (OUTPUT[])Enum.GetValues(typeof(OUTPUT));
+            var ioOutputs = new bool[outputPoints.Length];
+            for (int i = 0; i < outputPoints.Length; i++)
+                ioOutputs[i] = io.ReadOutput(outputPoints[i]);
+
+            var fresh = new List<string>();
+            for (int i = alarmCountBeforeTick; i < alarms.Records.Count; i++)
+                fresh.Add(alarms.Records[i].LegacyCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+            Capture(result, stationSteps.ToArray(), ioInputs, ioOutputs, fresh.ToArray());
+        }
+
+        public string ToJsonLines()
+        {
+            var sb = new StringBuilder();
+            for (int i = 0; i < _records.Count; i++)
+            {
+                var r = _records[i];
+                sb.Append("{\"tick\":").Append(r.Tick);
+                // 总毫秒整数：TimeSpan 的 hh 只有 0~23，跑过 24 小时后会静默回绕，两条记录给出同一个 now。
+                sb.Append(",\"now\":").Append((long)r.Now.TotalMilliseconds);
+                sb.Append(",\"state\":");
+                AppendString(sb, r.State);
+                sb.Append(",\"steps\":");
+                AppendInts(sb, r.Steps);
+                sb.Append(",\"inputs\":");
+                AppendBools(sb, r.Inputs);
+                sb.Append(",\"outputs\":");
+                AppendBools(sb, r.Outputs);
+                sb.Append(",\"alarms\":");
+                AppendStrings(sb, r.Alarms);
+                sb.Append('}');
+                // 不用 AppendLine：它随平台给 \r\n 或 \n，同一份录制在两台机器上 diff 会全红。
+                sb.Append('\n');
+            }
+            return sb.ToString();
+        }
+
+        public static TickRecorder FromJsonLines(string json)
+        {
+            if (json == null)
+                throw new ArgumentNullException(nameof(json));
+
+            var recorder = new TickRecorder();
+            var start = -1;
+            for (int i = 0; i < json.Length; i++)
+            {
+                var ch = json[i];
+                if (ch == '{')
+                {
+                    // 字符串里的 '{' 不算记录边界，只让行首那个算，避免状态或报警文本被误劈。
+                    if (start < 0 && IsLineStart(json, i))
+                        start = i;
+                }
+                else if (ch == '}' && start >= 0)
+                {
+                    recorder._records.Add(ParseLine(json.Substring(start, i - start + 1)));
+                    start = -1;
+                }
+            }
+
+            // 截断的末行（进程写文件写到一半）不能当空记录悄悄吞掉：解析器不猜半个记录。
+            if (start >= 0)
+                throw new FormatException("回放录制末行不完整：" + json.Substring(start));
+            return recorder;
+        }
+
+        static bool IsLineStart(string json, int i)
+        {
+            for (int k = i - 1; k >= 0; k--)
+            {
+                var ch = json[k];
+                if (ch == '\n')
+                    return true;
+                if (ch != '\r' && ch != ' ' && ch != '\t')
+                    return false;
+            }
+            return true;
+        }
+
+        static TickRecord ParseLine(string line)
+        {
+            long tick = long.Parse(FieldNumber(line, "\"tick\":"), System.Globalization.CultureInfo.InvariantCulture);
+            var ms = double.Parse(FieldNumber(line, "\"now\":"), System.Globalization.CultureInfo.InvariantCulture);
+            var state = ParseString(Field(line, "\"state\":"));
+            var steps = ParseInts(Field(line, "\"steps\":"));
+            var inputs = ParseBools(Field(line, "\"inputs\":"));
+            var outputs = ParseBools(Field(line, "\"outputs\":"));
+            var alarms = ParseStrings(Field(line, "\"alarms\":"));
+            return new TickRecord(tick, TimeSpan.FromMilliseconds(ms), state, steps, inputs, outputs, alarms);
+        }
+
+        static string Field(string line, string key)
+        {
+            var at = line.IndexOf(key, StringComparison.Ordinal);
+            if (at < 0)
+                throw new FormatException("回放录制缺少字段 " + key + "：" + line);
+            return line.Substring(at + key.Length);
+        }
+
+        // 数字字段后面紧跟逗号，直接整段解析会连逗号一起吞进去。
+        static string FieldNumber(string line, string key)
+        {
+            var rest = Field(line, key);
+            var end = rest.IndexOf(',');
+            return (end < 0 ? rest : rest.Substring(0, end)).Trim();
+        }
+
+        static string ParseString(string s)
+        {
+            var body = Bracketed(s, '"', '"');
+            var sb = new StringBuilder(body.Length);
+            for (int i = 0; i < body.Length; i++)
+            {
+                if (body[i] != '\\')
+                {
+                    sb.Append(body[i]);
+                    continue;
+                }
+                if (++i >= body.Length)
+                    throw new FormatException("字符串以孤立的转义符结尾：" + body);
+                switch (body[i])
+                {
+                    case '"': sb.Append('"'); break;
+                    case '\\': sb.Append('\\'); break;
+                    case 'n': sb.Append('\n'); break;
+                    case 'r': sb.Append('\r'); break;
+                    case 't': sb.Append('\t'); break;
+                    default: throw new FormatException("无法识别的转义序列 \\" + body[i]);
+                }
+            }
+            return sb.ToString();
+        }
+
+        static int[] ParseInts(string array)
+        {
+            var items = SplitItems(Bracketed(array, '[', ']'));
+            var result = new int[items.Length];
+            for (int i = 0; i < items.Length; i++)
+                result[i] = int.Parse(items[i], System.Globalization.CultureInfo.InvariantCulture);
+            return result;
+        }
+
+        static bool[] ParseBools(string array)
+        {
+            var items = SplitItems(Bracketed(array, '[', ']'));
+            var result = new bool[items.Length];
+            for (int i = 0; i < items.Length; i++)
+                result[i] = items[i] == "true";
+            return result;
+        }
+
+        static string[] ParseStrings(string array)
+        {
+            var body = Bracketed(array, '[', ']');
+            if (body.Length == 0)
+                return new string[0];
+            var items = new List<string>();
+            int i = 0;
+            while (i < body.Length)
+            {
+                items.Add(ParseString(body.Substring(i)));
+                i += StringLiteralLength(body, i) + 1;
+            }
+            return items.ToArray();
+        }
+
+        // 引号内的逗号属于内容，不能当分隔符。
+        static int StringLiteralLength(string body, int start)
+        {
+            for (int i = start + 1; i < body.Length; i++)
+            {
+                if (body[i] == '\\')
+                {
+                    i++;
+                    continue;
+                }
+                if (body[i] == '"')
+                    return i - start + 1;
+            }
+            throw new FormatException("字符串缺少收尾引号：" + body.Substring(start));
+        }
+
+        // 始终取第一个开括号配第一个闭括号：字段串后面接着别的字段，"最后一个闭括号"会跨到后面的字段上去。
+        static string Bracketed(string s, char open, char close)
+        {
+            var a = s.IndexOf(open);
+            var b = a < 0 ? -1 : s.IndexOf(close, a + 1);
+            if (b < 0)
+                throw new FormatException("回放录制字段格式错误：" + s);
+            return s.Substring(a + 1, b - a - 1);
+        }
+
+        static string[] SplitItems(string body)
+        {
+            return body.Length == 0 ? new string[0] : body.Split(',');
+        }
+
+        static void AppendString(StringBuilder sb, string s)
+        {
+            sb.Append('"');
+            if (s != null)
+            {
+                for (int i = 0; i < s.Length; i++)
+                {
+                    var ch = s[i];
+                    switch (ch)
+                    {
+                        case '"': sb.Append("\\\""); break;
+                        case '\\': sb.Append("\\\\"); break;
+                        case '\n': sb.Append("\\n"); break;
+                        case '\r': sb.Append("\\r"); break;
+                        case '\t': sb.Append("\\t"); break;
+                        default: sb.Append(ch); break;
+                    }
+                }
+            }
+            sb.Append('"');
+        }
+
+        static void AppendInts(StringBuilder sb, int[] values)
+        {
+            sb.Append('[');
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (i > 0)
+                    sb.Append(',');
+                sb.Append(values[i]);
+            }
+            sb.Append(']');
+        }
+
+        static void AppendBools(StringBuilder sb, bool[] values)
+        {
+            sb.Append('[');
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (i > 0)
+                    sb.Append(',');
+                sb.Append(values[i] ? "true" : "false");
+            }
+            sb.Append(']');
+        }
+
+        static void AppendStrings(StringBuilder sb, string[] values)
+        {
+            sb.Append('[');
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (i > 0)
+                    sb.Append(',');
+                AppendString(sb, values[i]);
+            }
+            sb.Append(']');
+        }
+    }
+}
