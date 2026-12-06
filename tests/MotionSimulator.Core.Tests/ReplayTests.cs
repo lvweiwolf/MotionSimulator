@@ -228,4 +228,51 @@ public class ReplayTests
         Assert.True(new ReplayPlayer(rec.Records).Matches(new ReplayPlayer(round.Records)));
         Assert.Equal(rec.Records[1].Alarms[0], round.Records[1].Alarms[0]);
     }
+
+    [Fact]
+    public void TickRecord_SerializesWorkpieces_BetweenStepsAndInputs()
+    {
+        var r = new TickRecorder();
+        r.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "", "WP-1" });
+        var line = r.ToJsonLines();
+        int atSteps = line.IndexOf("\"steps\"", StringComparison.Ordinal);
+        int atWp = line.IndexOf("\"wp\"", StringComparison.Ordinal);
+        int atInputs = line.IndexOf("\"inputs\"", StringComparison.Ordinal);
+        Assert.True(atSteps >= 0 && atSteps < atWp && atWp < atInputs);
+        Assert.Contains("[\"\",\"WP-1\"]", line);
+    }
+
+    [Fact]
+    public void FromJsonLines_ToleratesMissingWpField()
+    {
+        var line = "{\"tick\":1,\"now\":20,\"state\":\"Running\",\"steps\":[1],\"inputs\":[true],\"outputs\":[false],\"alarms\":[]}\n";
+        var rec = TickRecorder.FromJsonLines(line);
+        Assert.Single(rec.Records);
+        Assert.Empty(rec.Records[0].Workpieces);
+    }
+
+    [Fact]
+    public void Replay_WorkpiecesDiffer_Mismatches()
+    {
+        var a = new TickRecorder();
+        a.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "WP-1" });
+        var b = new TickRecorder();
+        b.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "WP-2" });
+        Assert.False(new ReplayPlayer(a.Records).Matches(new ReplayPlayer(b.Records)));
+    }
+
+    [Fact]
+    public void Replay_WpLengthDiffers_MismatchesWithoutThrowing()
+    {
+        var a = new TickRecorder();
+        a.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "WP-1", "" });
+        var b = new TickRecorder();
+        b.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "WP-1" });
+        Assert.False(new ReplayPlayer(a.Records).Matches(new ReplayPlayer(b.Records)));
+    }
 }

@@ -24,7 +24,7 @@ namespace MotionSimulator.Simulation
         }
 
         /// <summary>
-        /// 逐 tick 比 Tick/State/Steps/Inputs/Outputs/Alarms。Now 不比：它由 tick × tickMs 唯一决定，
+        /// 逐 tick 比 Tick/State/Steps/Inputs/Outputs/Alarms/Workpieces。Now 不比：它由 tick × tickMs 唯一决定，
         /// 比它只是把 Tick 的比较再做一遍。State 必须比：步骤与 IO 完全一致而一个 Running 一个 Paused
         /// 是真差异，恰恰意味着工站在不该跑的时候跑了。
         /// </summary>
@@ -45,7 +45,7 @@ namespace MotionSimulator.Simulation
                     return false;
 
                 if (!SameInts(a.Steps, b.Steps) || !SameBools(a.Inputs, b.Inputs) || !SameBools(a.Outputs, b.Outputs)
-                    || !SameStrings(a.Alarms, b.Alarms))
+                    || !SameStrings(a.Alarms, b.Alarms) || !SameStrings(a.Workpieces, b.Workpieces))
                     return false;
             }
             return true;

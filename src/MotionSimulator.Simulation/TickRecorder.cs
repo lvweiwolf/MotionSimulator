@@ -5,6 +5,7 @@ using MotionSimulator.Core.Alarms;
 using MotionSimulator.Core.Io;
 using MotionSimulator.Core.Scheduling;
 using MotionSimulator.Core.Stations;
+using MotionSimulator.Core.Workpieces;
 
 namespace MotionSimulator.Simulation
 {
@@ -14,7 +15,8 @@ namespace MotionSimulator.Simulation
     /// </summary>
     public sealed class TickRecord
     {
-        public TickRecord(long tick, TimeSpan now, string state, int[] steps, bool[] inputs, bool[] outputs, string[] alarms)
+        public TickRecord(long tick, TimeSpan now, string state, int[] steps, bool[] inputs, bool[] outputs, string[] alarms,
+            string[] workpieces = null)
         {
             Tick = tick;
             Now = now;
@@ -23,6 +25,7 @@ namespace MotionSimulator.Simulation
             Inputs = inputs == null ? new bool[0] : (bool[])inputs.Clone();
             Outputs = outputs == null ? new bool[0] : (bool[])outputs.Clone();
             Alarms = alarms == null ? new string[0] : (string[])alarms.Clone();
+            Workpieces = workpieces == null ? new string[0] : (string[])workpieces.Clone();
         }
 
         public long Tick { get; }
@@ -40,6 +43,9 @@ namespace MotionSimulator.Simulation
 
         /// <summary>遗留报警码（如 "3004"），不是消息文本。</summary>
         public string[] Alarms { get; }
+
+        /// <summary>按工站添加顺序 × 流道展平的在制工件 ID；槽位无工件写空串，顺序与 <see cref="Steps"/> 一致。</summary>
+        public string[] Workpieces { get; }
     }
 
     /// <summary>
@@ -55,17 +61,19 @@ namespace MotionSimulator.Simulation
             get { return _records; }
         }
 
-        public void Capture(long tick, TimeSpan now, string state, int[] steps, bool[] inputs, bool[] outputs, string[] alarms)
+        public void Capture(long tick, TimeSpan now, string state, int[] steps, bool[] inputs, bool[] outputs, string[] alarms,
+            string[] workpieces = null)
         {
-            _records.Add(new TickRecord(tick, now, state, steps, inputs, outputs, alarms));
+            _records.Add(new TickRecord(tick, now, state, steps, inputs, outputs, alarms, workpieces));
         }
 
         /// <summary>记一拍整机观测：TickResult 给 tick/时间/状态，调用方给工站步骤、IO 镜像与报警。</summary>
-        public void Capture(TickResult result, int[] steps, bool[] inputs, bool[] outputs, string[] alarms)
+        public void Capture(TickResult result, int[] steps, bool[] inputs, bool[] outputs, string[] alarms,
+            string[] workpieces = null)
         {
             if (result == null)
                 throw new ArgumentNullException(nameof(result));
-            Capture(result.Tick, result.Now, result.State.ToString(), steps, inputs, outputs, alarms);
+            Capture(result.Tick, result.Now, result.State.ToString(), steps, inputs, outputs, alarms, workpieces);
         }
 
         /// <summary>
@@ -93,6 +101,24 @@ namespace MotionSimulator.Simulation
                     stationSteps.Add(lanes[lane].Step);
             }
 
+            // 工件与步骤同序展平：外层工站数组顺序、内层流道号升序，空槽写空串。
+            // 未注入追踪器时传 null，由 TickRecord 转成空数组。
+            string[] workpieces = null;
+            if (scheduler.Workpieces != null)
+            {
+                var placed = new List<string>();
+                for (int s = 0; s < scheduler.Stations.Count; s++)
+                {
+                    var station = scheduler.Stations[s];
+                    for (int lane = 0; lane < station.Lanes.Length; lane++)
+                    {
+                        Workpiece wp;
+                        placed.Add(scheduler.Workpieces.TryGet(station.Id, lane, out wp) ? wp.Id : string.Empty);
+                    }
+                }
+                workpieces = placed.ToArray();
+            }
+
             var inputPoints = (INPUT[])Enum.GetValues(typeof(INPUT));
             var ioInputs = new bool[inputPoints.Length];
             for (int i = 0; i < inputPoints.Length; i++)
@@ -107,7 +133,7 @@ namespace MotionSimulator.Simulation
             for (int i = alarmCountBeforeTick; i < alarms.Records.Count; i++)
                 fresh.Add(alarms.Records[i].LegacyCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-            Capture(result, stationSteps.ToArray(), ioInputs, ioOutputs, fresh.ToArray());
+            Capture(result, stationSteps.ToArray(), ioInputs, ioOutputs, fresh.ToArray(), workpieces);
         }
 
         public string ToJsonLines()
@@ -123,6 +149,8 @@ namespace MotionSimulator.Simulation
                 AppendString(sb, r.State);
                 sb.Append(",\"steps\":");
                 AppendInts(sb, r.Steps);
+                sb.Append(",\"wp\":");
+                AppendStrings(sb, r.Workpieces);
                 sb.Append(",\"inputs\":");
                 AppendBools(sb, r.Inputs);
                 sb.Append(",\"outputs\":");
@@ -187,15 +215,25 @@ namespace MotionSimulator.Simulation
             var inputs = ParseBools(Field(line, "\"inputs\":"));
             var outputs = ParseBools(Field(line, "\"outputs\":"));
             var alarms = ParseStrings(Field(line, "\"alarms\":"));
-            return new TickRecord(tick, TimeSpan.FromMilliseconds(ms), state, steps, inputs, outputs, alarms);
+            // "wp" 是后加字段：旧录制没有它时留空数组，不能用 Field——缺键会抛 FormatException。
+            var wp = FieldOrDefault(line, "\"wp\":");
+            var workpieces = wp == null ? new string[0] : ParseStrings(wp);
+            return new TickRecord(tick, TimeSpan.FromMilliseconds(ms), state, steps, inputs, outputs, alarms, workpieces);
         }
 
         static string Field(string line, string key)
         {
-            var at = line.IndexOf(key, StringComparison.Ordinal);
-            if (at < 0)
+            var rest = FieldOrDefault(line, key);
+            if (rest == null)
                 throw new FormatException("回放录制缺少字段 " + key + "：" + line);
-            return line.Substring(at + key.Length);
+            return rest;
+        }
+
+        // 后加字段在旧录制里不存在：缺键返回 null 交给调用方走缺省分支，不能抛。
+        static string FieldOrDefault(string line, string key)
+        {
+            var at = line.IndexOf(key, StringComparison.Ordinal);
+            return at < 0 ? null : line.Substring(at + key.Length);
         }
 
         // 数字字段后面紧跟逗号，直接整段解析会连逗号一起吞进去。
