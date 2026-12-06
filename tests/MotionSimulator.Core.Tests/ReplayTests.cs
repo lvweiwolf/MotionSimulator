@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using MotionSimulator.Core.Alarms;
 using MotionSimulator.Core.Io;
 using MotionSimulator.Core.Machine;
@@ -347,4 +348,46 @@ public class ReplayTests
         var b = TickRecorder.FromJsonLines(r.ToJsonLines());
         Assert.Equal(id, b.Records[0].Workpieces[0]);
     }
+    // 展平顺序：按工站添加顺序，而不是 StationId 枚举序（spec §5.5）。
+    [Fact]
+    public void Recorder_FlattensInStationAdditionOrder_NotEnumOrder()
+    {
+        var r = new ScenarioRunner(20);
+        r.AddStation(new FlattenStation(StationId.LcdBelt2));    // 枚举序在后，添加序在前
+        r.AddStation(new FlattenStation(StationId.LcdBelt1));
+        r.Build();
+
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0)));
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, r.Workpieces.Create("B", 0)));
+        r.Step();
+
+        var last = r.Recorder.Records[r.Recorder.Records.Count - 1];
+        Assert.Equal(new[] { "A", "B" }, last.Workpieces);
+        Assert.Equal(new[] { "B", "A" }, r.Workpieces.Active.Select(x => x.Id).ToArray());
+    }
+
+    [Fact]
+    public void Recorder_FlattensWorkpiecesInStationOrder()
+    {
+        var r = new ScenarioRunner(20);
+        r.AddStation(new FlattenStation(StationId.LcdBelt1));
+        r.AddStation(new FlattenStation(StationId.LcdBelt2));
+        r.Build();
+
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0)));
+        r.Step();
+
+        var last = r.Recorder.Records[r.Recorder.Records.Count - 1];
+        Assert.Equal(2, last.Workpieces.Length);        // 两站 × 各 1 道
+        Assert.Equal("", last.Workpieces[0]);           // 上游空
+        Assert.Equal("A", last.Workpieces[1]);          // 下游有
+    }
+
+    sealed class FlattenStation : StepStationBase
+    {
+        public FlattenStation(StationId id) : base(id, 1) { }
+        protected override void OnHomeReset(StationContext ctx) { SetHomeDone(true); }
+        protected override void OnTick(StationContext ctx) { }
+    }
+
 }

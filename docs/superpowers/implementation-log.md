@@ -640,7 +640,7 @@ spec §4.4 与 §6 YAGNI 的原判断成立，本次只是把承诺的框架改�
 | B15 回调按发起顺序 | `Drain_FiresInStartOrder_WhenCompletingOutOfOrder`（后发先至不得越过） | 锁住 |
 | B16 回原清空位置表与在检队列 | `Home_ClearsWorkpieceTable`、`Home_StationPlacedWorkpieceDuringHoming_…`、`HomeReset_ClearsQueue_AndNoCallbackFires` | 锁住 |
 | B17 报警不清位置表 | `Alarm_DoesNotClearWorkpieceTable`、`OnFault_KeepsQueue` | 锁住（无变异，理由见末节） |
-| B18 ID 唯一、重号抛 | `Create_RejectsDuplicateAndBlankId`（重复 / `null` / 空串）、`TryPlace_ForeignWorkpiece_ReturnsFalse`（同 ID 的另一实例也不行） | 锁住 |
+| B18 ID 唯一、重号抛 | `Create_RejectsDuplicateAndBlankId`（重复 / `null` / 空串）、`TryPlace_ForeignWorkpiece_Throws`（同 ID 的另一实例抛 `ArgumentException`） | 锁住 |
 | B19 录制含工件 ID、旧录制容错 | 序列化顺序用例、缺字段容错用例、往返用例、特殊字符往返用例、长度不一致用例 | 锁住 |
 | B20 Core 不新增 UI 引用 | `ArchitectureTests.Core_ReferencesOnly_BaseClassLibrary`（正面白名单）、`Core_DoesNotReference_UiOrVendorAssemblies`（反向扫描） | 锁住 |
 
@@ -663,3 +663,23 @@ spec §4.4 与 §6 YAGNI 的原判断成立，本次只是把承诺的框架改�
 - **B17 无变异**：见上，它是「不做某事」，只能等后续有人误加清表代码才会变红。
 - **15 个工站迁移**（spec 风险 P5）：工站迁移时若忘记 `TryTransfer`，工件会停在上游，CT 不降反升，只能靠卡步检测（`StuckThresholdTicks`）发现；迁移时须逐站验收。
 - **真实工站工艺接口**未开始，仍在本仓库范围之外。
+
+
+### 2026-12-06 整分支评审修复
+
+评审由 code-reviewer 于 `daa68cc..75664c5` 完成，结论「With fixes」；8 个 Important 全部落地，测试数 228 → 239。
+
+| 项 | 问题 | 修复 | 提交 | 变异验证 |
+|---|---|---|---|---|
+| I1 | 旧录制缺 `"wp"` 解析成全空数组，新录制是 N 个空串，同一场景旧/新录制 `Matches` 必 false | 按 `steps.Length` 补空串；`AppendString` 对控制字符写 `\uXXXX`；`ParseString` 支持 `\u` 转义 | 1b4aff2 | 3 组，红 2 / 1 / 1 |
+| I2 | `_jobs.Clear()` 在 `OnHomeReset` 之前，「钩子可统计在检件数」落空 | 清空移到钩子之后 | a4c0044 | 1 组，红 1 |
+| I3 | `Home()` 不清 Homing 期间新登记的作业，Ready 后队列残留、迟到回调写已作废工件 | 回原结束逐站 `DiscardPendingJobs()` | a4c0044 | 1 组，红 1 |
+| I4 | `Scrap(reason)` 丢原因 | 加 `ScrapReason` 字段 | 5c7315d | 1 组，红 1 |
+| I5 | `TryPlace` 对外部实例静默 `false`；`new Workpiece(null,0)` 在 Dictionary 处抛空引用 | 构造器校验空 ID；外实例抛 `ArgumentException`；`Tests` 只读包装 | 5c7315d | 2 组，红 1 / 1 |
+| I6 | `TryTransfer` 回滚分支不可达、返回值未查 | 改 fail-fast 抛 `InvalidOperationException` | 5c7315d | 不可变异（分支不可达），评审同判 |
+| I7 | `Home()` 第一次 `Clear()` 无用例锁 | `Home_ClearsBeforeFirstHomingTick` | a4c0044 | 1 组，红 1 |
+| I8 | B12 迟到结果未走 `TrackJob → Drain → Judge` 链路 | `Pipeline_UpstreamBlockedByDownstream_JobStillSettlesVerdict` | 9c4ff1c | 1 组，红 1 |
+
+文档同步：spec 回填 6 处实现偏差（Create 签名、外实例拒绝、清空顺序、两次清表、缺 wp 规则、B16/B19 验收）；plan 回填文件结构与 Task 7 用例数；AGENTS §4.1 文件数；`SchedulerWorkpieceTests.cs` 更名 `SchedulerWorkpieceWiringTests.cs`；`Recorder_Flattens*` 两例迁入 `ReplayTests`。
+
+未做（记录）：`TickRecorder.cs` 453 行，按 §4.1 是拆分信号，留待录制格式再变动时拆分；其余 Minor 不修。

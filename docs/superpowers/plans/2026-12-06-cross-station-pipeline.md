@@ -44,8 +44,10 @@ spec 写了机制，但下列五类输入它没有明说行为。每条都在拥
 |---|---|
 | `src/MotionSimulator.Core/Workpieces/Workpiece.cs` | `Workpiece` + `WorkpieceState` + `TestRecord`：工件身份、条码、检测记录、累积判定 |
 | `src/MotionSimulator.Core/Workpieces/WorkpieceTracker.cs` | 位置表：谁在哪、放进/移出/移交、站与流道校验 |
-| `tests/MotionSimulator.Core.Tests/WorkpieceTests.cs` | 全部工件相关用例（判定、位置表、站间移交、在检队列） |
-| `tests/MotionSimulator.Core.Tests/StationWorkpieceTests.cs` | `StationContext` 的工件方法与「未接 tracker」行为 |
+| `tests/MotionSimulator.Core.Tests/WorkpieceTests.cs` | 工件判定、位置表、在检队列、调度器接线（`WorkpieceTests` / `WorkpieceTrackerTests` / `StepStationJobQueueTests` / `SchedulerWorkpieceWiringTests` 四类同文件） |
+| `tests/MotionSimulator.Core.Tests/StationWorkpieceTests.cs` | `StationContext` 的工件方法、站间移交与「未接 tracker」行为 |
+| `tests/MotionSimulator.Core.Tests/PipelineTests.cs` | 跨站流水端到端与双站样本工站（`PipelineUpstream` / `PipelineDownstream` / `HomingJobStation` 等） |
+| `tests/MotionSimulator.Core.Tests/SchedulerWorkpieceWiringTests.cs` | 调度器把 tracker 透传给 `StationContext`；实现时从 `WorkpieceTests.cs` 拆出独立文件 |
 | `docs/superpowers/plans/2026-12-06-cross-station-pipeline.md` | 本文件 |
 
 **修改**
@@ -58,9 +60,9 @@ spec 写了机制，但下列五类输入它没有明说行为。每条都在拥
 | `src/MotionSimulator.Simulation/TickRecorder.cs` | `TickRecord` 加 `Workpieces`；JSON 加 `"wp"`；`FromJsonLines` 容错缺字段 |
 | `src/MotionSimulator.Simulation/ReplayPlayer.cs` | `Matches` 比较 `Workpieces` |
 | `src/MotionSimulator.Simulation/ScenarioRunner.cs` | 暴露 `Workpieces` |
-| `tests/MotionSimulator.Core.Tests/ReplayTests.cs` | 加 2 例录制用例 |
-| `tests/MotionSimulator.Core.Tests/EndToEndTests.cs` | 加跨站流水端到端用例 |
-| `AGENTS.md` | §4 目录树加 `Workpieces/`；§5.2 测试数改成 208 |
+| `tests/MotionSimulator.Core.Tests/ReplayTests.cs` | 加 7 例录制用例（wp 字段、转义、旧录制回放、长度不一致） |
+| `tests/MotionSimulator.Core.Tests/EndToEndTests.cs` | 加 `Step_AdvancesExactlyOneTick`（一次 `Step()` 只推进一拍） |
+| `AGENTS.md` | §4 目录树加 `Workpieces/`；§4.1 文件数；§5.2 测试数改成 228 |
 | `docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md` | §4.3 补注工件由 tracker 承载，`LaneState` 仍无工件字段 |
 
 **任务依赖**：Task 1 → 2 → 3 → 4 → 5 → 6 → 7 严格串行（后者都要用前者的类型）；Task 8 只改文档，可与代码任务并行，但排在最后以便写准数字。
@@ -454,11 +456,11 @@ public void TryPlace_AlreadyPlacedToOccupiedSlot_KeepsOriginalPlacement()
 }
 
 [Fact]
-public void TryPlace_ForeignWorkpiece_ReturnsFalse()
+public void TryPlace_ForeignWorkpiece_Throws()
 {
     var t = NewTracker();
     var foreign = new Workpiece("X", 0);                     // 不是本 tracker 造的
-    Assert.False(t.TryPlace(StationId.LcdBelt1, 0, foreign));
+    Assert.Throws<ArgumentException>(() => t.TryPlace(StationId.LcdBelt1, 0, foreign));
     Assert.Empty(t.Active);
 
     // 同一个 ID 也不能用另一个实例顶替，否则 ID 唯一性会被绕过
@@ -1233,7 +1235,7 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 - [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 224 个（219 + 5）。
+Expected: PASS — 228 个。
 
 - [x] **Step 5: 提交**
 

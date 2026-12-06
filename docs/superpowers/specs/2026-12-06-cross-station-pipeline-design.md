@@ -186,7 +186,7 @@ public sealed class WorkpieceTracker
     public WorkpieceTracker((StationId id, int laneCount)[] stations);      // 构造即注册
     public void RegisterStation(StationId id, int laneCount);
 
-    public Workpiece Create(string id);
+    public Workpiece Create(string id, long createdTick);   // createdTick 是建料时刻，供 RecordTest 打时间戳
     public bool TryGet(StationId station, int lane, out Workpiece wp);
     public bool TryPlace(StationId station, int lane, Workpiece wp);
     public bool TryRemove(StationId station, int lane, out Workpiece wp);
@@ -206,13 +206,15 @@ public sealed class WorkpieceTracker
   站在册、`lane` 落在 `[0, laneCount)`。不满足抛 `ArgumentException` / `ArgumentOutOfRangeException`。
   拼错站名不会编译报错（枚举值合法），工件会掉进没有任何工站读取的孤儿槽位，
   只能靠卡步超时事后发现——这类静默失败值得在放置点就拒绝。
+- `TryPlace` 对不是本 tracker 创建的实例（`_byId` 无此引用）抛 `ArgumentException`：
+  外部实例意味着绕过 `Create`，静默 `false` 会让 15 站迁移时的漏改表现为「CT 不降」，难以定位。
 - `TryRemove` 清空槽位，工件仍留在 `_byId`，供事后追溯。
 - `Active` 按 `(StationId, lane)` 升序输出，**不依赖 `Dictionary` 的枚举顺序**（硬约束：枚举顺序不得影响行为）。
 - `Clear()` 清空位置表与 `_byId`，用于回原。调用方负责在清空前处理未完成工件。
 
 #### 5.2.2 ID 唯一性
 
-`Create` 遇到重号抛 `ArgumentException`。理由是重号会让 `TryLocate` 静默返回错误结果，
+`Create` 遇到空 ID 或重号抛 `ArgumentException`。理由是重号会让 `TryLocate` 静默返回错误结果，
 而工件在整个生命周期内 ID 必须唯一（条码天然满足；无条码时用产线序号）。
 
 `_byId` 只增不减。工件下线后仍可追溯，`TryLocate` 返回 `false`（不在位置表中）。
@@ -291,7 +293,8 @@ protected int DrainCompletedJobs(StationContext ctx, int lane);   // 返回本�
 - **闭包不得捕获 `ctx`**：`StationContext` 每 tick 新建，`IsCompleted` 有可能在几十拍之后才被求值，
   捕获发起时的 `ctx` 会读到过期的时间与 IO 镜像。判据只应读 `job` 这类长寿命对象；
   需要时间或 IO 的操作一律放进 `onCompleted(ctx, wp)`，那里拿到的是**当前** tick 的 `ctx`。
-- `HomeReset` 清空全部登记。`OnFault` **不清空**（作业可能仍在硬件上执行，复位后还要取结果）。
+- `HomeReset` 在 `OnHomeReset` **之后**清空全部登记：钩子能看到仍在队列里的在检作业（spec §5.4.1），
+  清空是回原本身要做的清理，不应抢在钩子之前。`OnFault` **不清空**（作业可能仍在硬件上执行，复位后还要取结果）。
 
 #### 5.4.2 为什么放在基类
 
@@ -349,7 +352,8 @@ public string[] Workpieces { get; }   // 按「工站添加顺序 × 流道」�
 
 - `TickRecorder.Capture(...)` 从 `WorkpieceTracker` 取快照，展平规则与 `Steps` 完全一致。
 - JSON 增加 `"wp":["","WP-0001",...]`，写在 `"steps"` 之后、`"inputs"` 之前（字段顺序固定，便于 diff）。
-- `FromJsonLines` **容错缺字段**：旧录制文件没有 `"wp"` 时按全空数组解析，保证历史文件仍可回放。
+- `FromJsonLines` **容错缺字段**：旧录制文件没有 `"wp"` 时按 `steps.Length` 个空串解析
+  （与当前录制器对空槽的表示一致），保证历史文件与新录制可互相回放。
 - `ReplayPlayer.Matches` 比较 `Workpieces`（与 `Steps` 同级）。工件不同 = 轨迹不同。
 
 记录工件 ID 而非完整工件内容：完整内容（`Tests` 列表）体积大且随拍变化少，
@@ -383,8 +387,10 @@ public string[] Workpieces { get; }   // 按「工站添加顺序 × 流道」�
 ### 6.1 回原（`HomeReset`）
 
 - 各工站 `StepStationBase.HomeReset` 清空本站在检队列。
-- 位置表在 `ScenarioRunner.Home()` 里、全部工站 `HomeReset` 之后清空：
-  `src/MotionSimulator.Simulation/ScenarioRunner.cs:146` 那次循环结束后加一句 `Workpieces.Clear()`。
+- 各工站 `StepStationBase.HomeReset` 清空本站在检队列；回原周期内工站仍被 tick，
+  回原结束时再逐站 `DiscardPendingJobs()` 清掉 Homing 期间登记的作业（回原后旧回调不得再触发）。
+- 位置表在 `ScenarioRunner.Home()` 里清两次：回原 tick 开始前清一次（`HomeReset` 钩子里放料的上件意图
+  先落表再被清，保证回原后表为空），全部工站回原结束后再清一次（清掉 Homing 期间写入的脏数据）。
 - **注意**：Core 里没有运行期回原流程——`HomeReset` 只由 `ScenarioRunner.Home()` 驱动，
   调度器本身不发起回原（`AGENTS.md` §8 已把「运行期回原」列为缺口）。
   将来 Core 侧接上运行期回原时，位置表清理必须落在同一个入口，不要在各工站里分别写。
@@ -427,10 +433,10 @@ public string[] Workpieces { get; }   // 按「工站添加顺序 × 流道」�
 | B13 | 位置表唯一事实源：任一时刻每个 `(站, 流道)` 至多一个工件；同一工件至多占一个槽位 | 遍历 `Active` 断言无重复 |
 | B14 | 下游占用时 `TryTransfer` 返回 `false`，上游槽位不变、目标槽位不变 | 双站填充场景 |
 | B15 | 同一流道多工件在检：完成回调按发起顺序触发 | 三个 job 乱序完成（后发先至）时断言顺序 |
-| B16 | 回原清空位置表与在检队列 | `HomeReset` 后断言 `Active` 为空 |
+| B16 | 回原清空位置表与在检队列 | `HomeReset` 后断言 `Active` 为空；回原周期内上件、回原结束清队列 |
 | B17 | 报警不清位置表 | 触发报警后断言 `Active` 不变 |
 | B18 | 工件 ID 全生命周期唯一，重号抛 `ArgumentException` | 重复 `Create` |
-| B19 | 录制含工件 ID，旧录制缺字段按空数组解析 | 手写无 `"wp"` 的 JSON 行解析 |
+| B19 | 录制含工件 ID，旧录制缺字段按 `steps.Length` 个空串解析 | 手写无 `"wp"` 的 JSON 行解析 |
 | B20 | `Core` 不因本设计新增对 `System.Windows.Forms` / `System.Drawing` 的引用 | `ArchitectureTests` 重跑 |
 
 B11–B20 与基线 spec 的 B1–B10 并列，不替代后者。

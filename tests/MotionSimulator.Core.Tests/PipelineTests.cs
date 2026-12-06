@@ -179,40 +179,6 @@ public class PipelineTests
         Assert.Empty(probe.Errors);
     }
 
-    [Fact]
-    public void Recorder_FlattensInStationAdditionOrder_NotEnumOrder()
-    {
-        var up = new PipelineUpstream();      // LcdBelt1，枚举 3
-        var down = new PipelineDownstream();  // LcdBelt2，枚举 4
-        var r = new ScenarioRunner(20);
-        r.AddStation(down);                   // 添加序故意反枚举序：4 在前、3 在后
-        r.AddStation(up);
-        r.Build();
-
-        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0)));
-        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, r.Workpieces.Create("B", 0)));
-        r.Step();
-
-        // 录制按工站添加顺序展平：先 down(A)，后 up(B)。
-        var last = r.Recorder.Records[r.Recorder.Records.Count - 1];
-        Assert.Equal(new[] { "A", "B" }, last.Workpieces);
-        // 位置表另有一套顺序（StationId 枚举序）：LcdBelt1(B) 在前、LcdBelt2(A) 在后。
-        Assert.Equal(new[] { "B", "A" }, r.Workpieces.Active.Select(x => x.Id).ToArray());
-    }
-
-    [Fact]
-    public void Recorder_FlattensWorkpiecesInStationOrder()
-    {
-        var r = NewPipeline(out _, out _);
-        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0)));
-        r.Step();
-
-        var last = r.Recorder.Records[r.Recorder.Records.Count - 1];
-        Assert.Equal(2, last.Workpieces.Length);        // 两站 × 各 1 道
-        Assert.Equal("", last.Workpieces[0]);           // 上游空
-        Assert.Equal("A", last.Workpieces[1]);          // 下游有
-    }
-
     sealed class PipelineUpstream : StepStationBase
     {
         public PipelineUpstream() : base(StationId.LcdBelt1, 1) { }
