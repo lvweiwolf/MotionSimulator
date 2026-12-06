@@ -295,13 +295,18 @@ public class ReplayTests
     public void JsonRoundTrip_PreservesSpecialCharsInWorkpieceId()
     {
         // 工件 ID 是任意现场字符串：引号、方括号、反斜杠、换行都得原样往返。
-        // 解析器若把字符串里的 ']' 当数组收尾、或把 \" 当收尾引号，这条就红。
-        var id = "A\"B]C\\D\nE";
+        // 以反斜杠结尾的 ID（C# 字面量 "A\\"）写出后，收尾引号前有偶数个（非零）反斜杠，
+        // 只有「偶数即收尾」才判得对；若收窄成「零个反斜杠才算收尾」，这条会抛「字符串缺少收尾引号」。
+        var ids = new[] { "A\"B]C\\D\nE", "A\\", "A\"" };
         var r = new TickRecorder();
-        r.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
-            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { id });
+        for (int i = 0; i < ids.Length; i++)
+            r.Capture(i, TimeSpan.FromMilliseconds(20 * i), "Running",
+                new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { ids[i] });
+
         var b = TickRecorder.FromJsonLines(r.ToJsonLines());
-        Assert.Equal(id, b.Records[0].Workpieces[0]);
+        Assert.Equal(ids.Length, b.Records.Count);
+        for (int i = 0; i < ids.Length; i++)
+            Assert.Equal(ids[i], b.Records[i].Workpieces[0]);
     }
 
     [Fact]

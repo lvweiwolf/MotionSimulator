@@ -52,9 +52,8 @@ namespace MotionSimulator.Simulation
     /// 逐 tick 记录器。JSON 手写拼接而不引序列化库：net48 上 System.Text.Json 要额外的 NuGet 包，
     /// 而格式必须逐字节可控——录制文件进版本库、跨机器 diff 比对，任何库的默认行为变化都会污染历史。
     /// <para>
-    /// 已知限制（使用契约，不是待修 bug）：工件 ID 不得包含 JSON 字段名文本（如 <c>"tick":</c>）。
-    /// 解析按字段名 <c>IndexOf</c> 定位字段起点，ID 里出现完整字段名序列会被误当成字段起点；
-    /// 除此之外的现场字符——引号、方括号、花括号、反斜杠与换行——均已支持往返。
+    /// 输入域：只保证本类写出的录制能被本类读回——<see cref="FromJsonLines"/> 按字段键查找、不校验多余键，
+    /// 未知字段与行尾多余字符会被忽略；手写或第三方产生的 JSON 不在保证范围内。
     /// </para>
     /// </summary>
     public sealed class TickRecorder
