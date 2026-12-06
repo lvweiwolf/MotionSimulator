@@ -150,10 +150,12 @@ namespace MotionSimulator.Core.Stations
         /// </summary>
         public bool TryTransfer(int lane, StationId to, int toLane)
         {
+            // 先取追踪器：未接线时五个工件方法都必须抛 InvalidOperationException（spec §5.3.1），
+            // 这个优先级高于「不能移交给本工站」的参数校验。
+            WorkpieceTracker tracker = Tracker();
+
             if (to == _id)
                 throw new ArgumentException("工件不能移交给本工站。", nameof(to));
-
-            WorkpieceTracker tracker = Tracker();
 
             // 这一句同时完成「目标站已注册」「目标流道在范围内」的校验（非法即抛），
             // 并在目标已被占用时直接返回——此时源槽位还没有被碰过。

@@ -18,7 +18,7 @@
 | 项 | 遗留 PCMotion | 本仓库 MotionSimulator |
 |---|---|---|
 | 位置 | `E:\Git\LCD20261109\PCMotion`（兄弟目录） | `E:\Git\LCD20261109\MotionSimulator` |
-| 形态 | 单工程 WinForms，约 8.3 万行 | 分层三工程 + 225 个单元测试 |
+| 形态 | 单工程 WinForms，约 8.3 万行 | 分层三工程 + 228 个单元测试 |
 | 角色 | **只读参照，不得修改** | 重制目标 |
 
 - 设计基线：`docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md`。
@@ -71,7 +71,7 @@ MotionSimulator/
 │       ├── ScriptedVision, ScriptedDeviceChannel
 │       ├── WiringMap, ScenarioRunner, DummyStation
 │       └── TickRecorder, ReplayPlayer
-├── tests/MotionSimulator.Core.Tests/  # xUnit，225 例
+├── tests/MotionSimulator.Core.Tests/  # xUnit，228 例
 ├── tools/extract-io-points.ps1        # 从遗留 PCMotion 抽取 IO 点表
 └── docs/superpowers/                  # 设计规格 / 实施计划 / 实施台账 / 最终评审
 ```
@@ -116,7 +116,7 @@ MotionSimulator/
 - **.NET Framework 4.8 环境**：编译需要 4.8 参考程序集
   （`C:\Program Files (x86)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8`），
   运行时需要 4.8 或更高（当前机器为 4.8.1）。缺参考程序集时 `dotnet build` 会报找不到 `mscorlib` 类型。
-- **操作入口**：`Ctrl+Shift+B` 跑默认任务「生成（Debug）」；「测试（全部）」任务先构建再跑 225 个测试；
+- **操作入口**：`Ctrl+Shift+B` 跑默认任务「生成（Debug）」；「测试（全部）」任务先构建再跑 228 个测试；
   调试单个测试用 Testing 面板的 Debug Test。本项目是类库（无启动入口），因此不提供 `launch.json`，也不要为 F5 伪造入口。
 - 任务定义见 `.vscode/tasks.json`，其命令与下面命令行完全一致。
 
@@ -127,7 +127,7 @@ dotnet build MotionSimulator.sln
 dotnet test  MotionSimulator.sln --no-build
 ```
 
-当前基线（2026-12-06）：**0 warning / 0 error，225 个测试全部通过，耗时 < 0.1 s**。
+当前基线（2026-12-06）：**0 warning / 0 error，228 个测试全部通过，耗时 < 0.2 s**。
 
 - 改动 `src/` 后必须至少跑一次 `dotnet test`；改动 Core 的依赖或公开 API 形状后，必须重跑 `ArchitectureTests`。
 - `dotnet test -t:Rebuild` 不合法（MSB1008）。需要重建时先 `dotnet build -t:Rebuild`，再 `dotnet test --no-build`。

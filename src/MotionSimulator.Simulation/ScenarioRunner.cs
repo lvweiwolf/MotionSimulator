@@ -154,11 +154,15 @@ namespace MotionSimulator.Simulation
                 _stations[i].HomeReset(NewContext(_stations[i]));
 
             // 回原即作废所有在制位置：位置表若留着旧槽位，运行后会读到已经下机的工件。
-            // 契约：Homing 期间工站仍在被 tick，OnTick 里上件会在清表之后被写回，所以回原期间的 OnTick 不得上件。
             Workpieces.Clear();
 
             for (int i = 0; i < maxTicks && Machine.Current == MachineState.Homing; i++)
                 Step();
+
+            // 第一次 Clear() 发生在回原 tick 之前，而 Homing 状态调度器仍在推工站——工站在回原 tick 里上件
+            // 会在第一次清表之后写回。回原是整机复位动作，返回时在制信息一律作废，所以循环结束后必须再清一次。
+            // 超时抛异常的那条路径也走到这里：表同样可能已被写回。
+            Workpieces.Clear();
 
             if (Machine.Current != MachineState.Ready)
                 throw new InvalidOperationException("回原未在 " + maxTicks + " tick 内完成，当前状态 " + Machine.Current);

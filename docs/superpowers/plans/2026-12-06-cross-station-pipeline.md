@@ -22,7 +22,7 @@
 - 每个任务先写失败测试、跑红、再实现、跑绿；实现后做一次变异验证（改坏实现，测试必须变红）。
 - 构建与测试命令：`dotnet build MotionSimulator.sln`、`dotnet test MotionSimulator.sln --no-build`。
   `dotnet test -t:Rebuild` 不合法（MSB1008），需要重建时先 `dotnet build -t:Rebuild`。
-- 基线：**165 个测试全部通过**。本计划结束时 **224** 个（+59）。
+- 基线：**165 个测试全部通过**。本计划结束时 **228** 个（+63）。
 
 ## Review Focus
 
@@ -1233,7 +1233,7 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 224 个（219 + 5）。
+Expected: PASS — 228 个（219 + 5）。
 
 - [ ] **Step 5: 提交**
 
@@ -1253,7 +1253,7 @@ git commit -m "feat: 场景运行器暴露工件追踪器，回原清空位置�
 - [ ] **Step 1: 改 `AGENTS.md`**
 
 - §4 目录树：`Stations/` 之后加一行 `│   │   ├── Workpieces/  Workpiece, WorkpieceTracker`。
-- §5.2 基线：`165 个测试` → **224**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
+- §5.2 基线：`165 个测试` → **228**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
 - §6 设计文档表：加一行 `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md | 跨工站流水与工件追踪：Workpiece、位置表、在检队列、B11–B20`。
 
 - [ ] **Step 2: 改基线 spec §4.3**
@@ -1280,7 +1280,7 @@ git commit -m "docs: 同步工件追踪的目录与测试基线"
 ## 完成标准
 
 - `dotnet build MotionSimulator.sln` → 0 warning / 0 error。
-- `dotnet test MotionSimulator.sln --no-build` → 224 个全部通过（原 165 + 59）。
+- `dotnet test MotionSimulator.sln --no-build` → 228 个全部通过（原 165 + 63）。
 - `ArchitectureTests` 全绿（Core 引用白名单未被破坏）。
 - 8 个任务各自有独立的提交，历史可逐任务回退。
 

@@ -82,6 +82,7 @@ namespace MotionSimulator.Core.Workpieces
         public void Scrap(string reason)
         {
             // reason 不写入 NgReason：NgReason 只表示首次判 Ng 的原因（spec §5.1.1）。
+            // 废品原因保留参数、待将来记录，目前不落任何字段。
             State = WorkpieceState.Scrapped;
         }
     }

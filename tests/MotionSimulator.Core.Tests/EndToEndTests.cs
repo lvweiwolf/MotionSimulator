@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using MotionSimulator.Core.Alarms;
 using MotionSimulator.Core.Io;
@@ -248,6 +249,60 @@ public class EndToEndTests
     }
 
     [Fact]
+    public void Home_StationPlacedWorkpieceDuringHoming_TableIsEmptyAfterReturn()
+    {
+        // 工站在回原 tick 上件：第一次清表发生在回原 tick 之前，这一件会在清表之后写回。
+        var r = new ScenarioRunner(20);
+        r.AddStation(new HomeRepopulatingStation());
+        r.Build();
+
+        r.Home();
+
+        Assert.Empty(r.Workpieces.Active);
+    }
+
+    [Fact]
+    public void LifecycleHooks_SeeTheSameWorkpieceTable()
+    {
+        // Init / HomeReset / OnResume 的 ctx 与 tick 一样由 ScenarioRunner.NewContext 构造：
+        // 三条路径任何一条漏传 tracker，钩子里的工件 API 就会抛 InvalidOperationException。
+        var probe = new LifecycleProbeStation(StationId.LcdBelt1);
+        var r = new ScenarioRunner(20);
+        r.AddStation(probe);
+        r.Build();
+        Assert.NotNull(r.Workpieces.Find("INIT"));
+
+        r.Home();
+        // HomeReset 里上的件会被 B16 的清表作废，故只断言钩子本身没抛（probe 在钩子内已核对表可读）。
+        Assert.Empty(probe.Errors);
+
+        r.Start();
+        Assert.NotNull(r.Workpieces.Find("RESUME"));
+        Assert.Empty(probe.Errors);
+    }
+
+    [Fact]
+    public void Recorder_FlattensInStationAdditionOrder_NotEnumOrder()
+    {
+        var up = new PipelineUpstream();      // LcdBelt1，枚举 3
+        var down = new PipelineDownstream();  // LcdBelt2，枚举 4
+        var r = new ScenarioRunner(20);
+        r.AddStation(down);                   // 添加序故意反枚举序：4 在前、3 在后
+        r.AddStation(up);
+        r.Build();
+
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0)));
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, r.Workpieces.Create("B", 0)));
+        r.Step();
+
+        // 录制按工站添加顺序展平：先 down(A)，后 up(B)。
+        var last = r.Recorder.Records[r.Recorder.Records.Count - 1];
+        Assert.Equal(new[] { "A", "B" }, last.Workpieces);
+        // 位置表另有一套顺序（StationId 枚举序）：LcdBelt1(B) 在前、LcdBelt2(A) 在后。
+        Assert.Equal(new[] { "B", "A" }, r.Workpieces.Active.Select(x => x.Id).ToArray());
+    }
+
+    [Fact]
     public void Recorder_FlattensWorkpiecesInStationOrder()
     {
         var r = NewPipeline(out _, out _);
@@ -305,6 +360,56 @@ public class EndToEndTests
         public Workpiece Seen;
         protected override void OnHomeReset(StationContext ctx) { SetHomeDone(true); }
         protected override void OnTick(StationContext ctx) { Seen = ctx.Workpiece(0); }
+    }
+
+    /// <summary>生命周期探针：三条钩子各建一件工件并上机，记录任何「表不可用」的异常。</summary>
+    sealed class LifecycleProbeStation : IStation
+    {
+        public LifecycleProbeStation(StationId id)
+        {
+            Id = id;
+            // 三条钩子各占一条流道：HomeReset 先于清表发生，Init 上的件此时还占着 0 道。
+            Lanes = new[] { new LaneState(), new LaneState(), new LaneState() };
+        }
+
+        public StationId Id { get; }
+        public int LaneCount { get { return Lanes.Length; } }
+        public string DisplayName { get { return Id.ToString(); } }
+        public LaneState[] Lanes { get; }
+        public bool IsHomeDone { get { return true; } }
+        public List<Exception> Errors { get; } = new List<Exception>();
+
+        public void Init(StationContext ctx) { Place(ctx, "INIT", 0); }
+        public void HomeReset(StationContext ctx) { Place(ctx, "HOMERESET", 1); }
+        public void Tick(StationContext ctx) { }
+        public void OnFault(StationContext ctx) { }
+        public void OnResume(StationContext ctx) { Place(ctx, "RESUME", 2); }
+
+        void Place(StationContext ctx, string id, int lane)
+        {
+            try
+            {
+                var wp = ctx.CreateWorkpiece(id);
+                if (!ctx.TryPlace(lane, wp) || !ReferenceEquals(wp, ctx.Workpiece(lane)))
+                    Errors.Add(new InvalidOperationException("钩子里的工件没有落到同一张表：" + id));
+            }
+            catch (Exception ex)
+            {
+                Errors.Add(ex);
+            }
+        }
+    }
+
+    /// <summary>只在回原 tick 上件的工站：Homing 状态调度器仍会推站，用来锁住 Home() 返回后的表状态。</summary>
+    sealed class HomeRepopulatingStation : StepStationBase
+    {
+        public HomeRepopulatingStation() : base(StationId.LcdBelt1, 1) { }
+        protected override void OnTick(StationContext ctx)
+        {
+            var wp = ctx.CreateWorkpiece("HOME-REPOP");
+            ctx.TryPlace(0, wp);
+            SetHomeDone(true);
+        }
     }
 
     sealed class DelayedHomeStation : StepStationBase

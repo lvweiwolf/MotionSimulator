@@ -13,7 +13,7 @@ namespace MotionSimulator.Core.Workpieces
     {
         readonly Dictionary<(StationId, int), Workpiece> _slots;      // 位置 → 工件
         readonly Dictionary<Workpiece, (StationId, int)> _placement;  // 工件 → 位置（引用相等）
-        readonly Dictionary<string, Workpiece> _byId;                 // ID → 工件（只增不减）
+        readonly Dictionary<string, Workpiece> _byId;                 // ID → 工件（Clear() 之前只增不减）
         readonly Dictionary<StationId, int> _laneCounts;              // 已注册工站；为空时不校验站与流道
 
         /// <summary>不注册任何工站，因而不校验站与流道，供独立单元测试使用。</summary>

@@ -7,7 +7,7 @@ using Xunit;
 
 public class StationWorkpieceTests
 {
-    static (StationContext ctx, WorkpieceTracker t, VirtualClock c) New(StationId id, int laneCount)
+    static (StationContext ctx, WorkpieceTracker t, VirtualClock c) New(StationId id)
     {
         var c = new VirtualClock();
         var bus = new SimulatedIoBus(new WiringMap());
@@ -20,14 +20,14 @@ public class StationWorkpieceTests
     [Fact]
     public void Workpiece_ReturnsNull_OnEmptySlot()
     {
-        var (ctx, _, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, _, _) = New(StationId.LcdBelt1);
         Assert.Null(ctx.Workpiece(0));
     }
 
     [Fact]
     public void CreateWorkpiece_RecordsCurrentTick()
     {
-        var (ctx, t, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, t, _) = New(StationId.LcdBelt1);
         var wp = ctx.CreateWorkpiece("WP-1");
         Assert.Equal("WP-1", wp.Id);
         Assert.Equal(0, wp.CreatedTick);
@@ -37,7 +37,7 @@ public class StationWorkpieceTests
     [Fact]
     public void TryPlace_ThenWorkpiece_ReadsItBack()
     {
-        var (ctx, _, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, _, _) = New(StationId.LcdBelt1);
         var wp = ctx.CreateWorkpiece("WP-1");
         Assert.True(ctx.TryPlace(1, wp));
         Assert.Same(wp, ctx.Workpiece(1));
@@ -47,7 +47,7 @@ public class StationWorkpieceTests
     [Fact]
     public void TryTransfer_MovesSameInstanceToDownstream()
     {
-        var (ctx, t, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, t, _) = New(StationId.LcdBelt1);
         var wp = ctx.CreateWorkpiece("WP-1");
         ctx.TryPlace(0, wp);
         Assert.True(ctx.TryTransfer(0, StationId.LcdBelt2, 1));
@@ -59,7 +59,7 @@ public class StationWorkpieceTests
     [Fact]
     public void TryTransfer_ToSelf_Throws()
     {
-        var (ctx, _, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, _, _) = New(StationId.LcdBelt1);
         var wp = ctx.CreateWorkpiece("WP-1");
         ctx.TryPlace(0, wp);
         Assert.Throws<ArgumentException>(() => ctx.TryTransfer(0, StationId.LcdBelt1, 1));
@@ -68,14 +68,14 @@ public class StationWorkpieceTests
     [Fact]
     public void TryTransfer_FromEmptySlot_ReturnsFalse()
     {
-        var (ctx, _, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, _, _) = New(StationId.LcdBelt1);
         Assert.False(ctx.TryTransfer(0, StationId.LcdBelt2, 0));
     }
 
     [Fact]
     public void TryTransfer_WhenDownstreamOccupied_ReturnsFalseAndKeepsUpstream()
     {
-        var (ctx, t, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, t, _) = New(StationId.LcdBelt1);
         var a = ctx.CreateWorkpiece("A");
         var b = t.Create("B", 0);
         t.TryPlace(StationId.LcdBelt2, 0, b);
@@ -89,7 +89,7 @@ public class StationWorkpieceTests
     [Fact]
     public void TryLeave_RemovesFromSlot()
     {
-        var (ctx, t, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, t, _) = New(StationId.LcdBelt1);
         var wp = ctx.CreateWorkpiece("WP-1");
         ctx.TryPlace(0, wp);
         Assert.True(ctx.TryLeave(0, out var gone));
@@ -107,12 +107,15 @@ public class StationWorkpieceTests
         Assert.Throws<InvalidOperationException>(() => ctx.Workpiece(0));
         Assert.Throws<InvalidOperationException>(() => ctx.CreateWorkpiece("X"));
         Assert.Throws<InvalidOperationException>(() => ctx.TryPlace(0, null));
+        Assert.Throws<InvalidOperationException>(() => ctx.TryLeave(0, out _));
+        // 目标是本工站也一样：未接线的 InvalidOperationException 优先于参数校验
+        Assert.Throws<InvalidOperationException>(() => ctx.TryTransfer(0, StationId.LcdBelt1, 0));
     }
 
     [Fact]
     public void TryTransfer_IllegalTarget_ThrowsBeforeTouchingSource()
     {
-        var (ctx, _, _) = New(StationId.LcdBelt1, 2);
+        var (ctx, _, _) = New(StationId.LcdBelt1);
         var wp = ctx.CreateWorkpiece("WP-1");
         ctx.TryPlace(0, wp);
 
