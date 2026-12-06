@@ -1,0 +1,279 @@
+<!-- ══════════ 第 5 章 ══════════ -->
+<section id="ch5">
+<h2 class="ch"><span class="kicker">Chapter 05</span>状态机</h2>
+
+<p class="lead">本项目有三层状态：<b>整机相位</b>（7 个值，有转换表、会拒绝非法转换）、<b>流道步骤</b>（整数，无转换表、允许任意跳转）、<b>轴运动</b>（仿真实现内部的私有状态）。三者的严格程度不同，理由也不同——这一节解释为什么。</p>
+
+<h3 id="s5-1"><span class="idx">5.1</span>整机状态机</h3>
+
+<p><code>MachinePhaseMachine</code> 用单一权威状态取代了遗留工程中互相独立的 7 个布尔量（<code>AutoHome</code> / <code>AutoHomeOK</code> / <code>AutoStart</code> / <code>TestMode1</code> / <code>TestMode2</code> / <code>Stop</code> / <code>BtPause</code>）。布尔量的根本问题是<b>非法组合可表达</b>：可以同时 <code>AutoHome = true</code> 与 <code>AutoStart = true</code>，没有代码定义那意味着什么。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d5-1"></div>
+  <figcaption><b>图 5-1</b> 整机状态机的全部合法转换。<b>实线</b>为 <code>TryTransition</code> 允许的边（共 17 条），<b>虚线</b>为 <code>ForceEmergencyStop</code> 的特殊路径（无视转换表，用于急停）。注意 <code>EStopped → Idle</code> 是唯一离开急停的边，且要求 <code>EmergencyReleased == true</code>。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d5-1">
+stateDiagram-v2
+    direction TB
+    [*] --> Idle: 上电完成
+
+    Idle --> Homing: 操作员按回原
+    Homing --> Ready: 全部工站 IsHomeDone
+    Homing --> Idle: 安全门打开（回原中断）
+    Homing --> Faulted: 报警
+    Homing --> EStopped: 急停
+
+    Ready --> Running: 操作员按启动
+    Ready --> Homing: 重新回原
+    Ready --> EStopped: 急停
+
+    Running --> Paused: 暂停 / 安全门
+    Running --> Faulted: 报警
+    Running --> EStopped: 急停
+
+    Paused --> Running: 恢复（从当前步继续）
+    Paused --> Homing: 重新回原
+    Paused --> Faulted: 报警
+    Paused --> EStopped: 急停
+
+    Faulted --> Idle: 复位（需重新回原）
+    Faulted --> EStopped: 急停
+
+    EStopped --> Idle: 物理释放 + 复位
+
+    note right of Ready
+        已回原、待启动
+        工站不推进
+    end note
+    note right of Faulted
+        从 Idle/Homing/Ready 报警时
+        转换被拒绝（见 4.1 FaultAll）
+    end note
+    note right of EStopped
+        不可软件复位（B6）
+        要求 EmergencyReleased == true
+    end note
+</script>
+
+<table>
+<caption><b>表 5-1</b> 七个相位的进入条件、行为与对应遗留布尔量</caption>
+<thead><tr><th style="width:96px">相位</th><th style="width:180px">进入条件</th><th style="width:150px">工站是否推进</th><th>遗留对应</th></tr></thead>
+<tbody>
+<tr><td><code>Idle</code></td><td>上电完成、硬件初始化成功；或 <code>Faulted</code> / <code>EStopped</code> 复位后</td><td><b>否</b></td><td>无（隐含在「未回原」）</td></tr>
+<tr><td><code>Homing</code></td><td>操作员按「回原」</td><td><b>是</b>（回原动作靠工站 tick 推进）</td><td><code>AutoHome</code></td></tr>
+<tr><td><code>Ready</code></td><td>全部工站 <code>IsHomeDone</code></td><td><b>否</b>（已回原、待启动）</td><td><code>AutoHomeOK</code></td></tr>
+<tr><td><code>Running</code></td><td>操作员按「启动」</td><td><b>是</b></td><td><code>AutoStart</code></td></tr>
+<tr><td><code>Paused</code></td><td>操作员按「暂停」；或安全门在 <code>Running</code> 时打开</td><td><b>否</b>（人工暂停）</td><td><code>MainForm.Stop</code> / <code>BtPause</code></td></tr>
+<tr><td><code>Faulted</code></td><td>任一工站/轴/视觉报警</td><td><b>否</b>（等复位）</td><td><code>ErrorShow</code> 的副作用</td></tr>
+<tr><td><code>EStopped</code></td><td><code>INPUT.急停</code> 断开（常闭）</td><td><b>否</b></td><td><code>EMGNum</code></td></tr>
+</tbody>
+</table>
+
+<div class="note">
+<span class="t"><code>TestMode1</code> / <code>TestMode2</code> 为什么不进状态机</span>
+<p>它们是「调试单步」入口，是 <code>Running</code> 的一个<b>子模式标志</b>（spec 里称 <code>RunContext.TestMode</code>），而不是与 <code>Running</code> 并列的相位。若建模成相位，<code>TestMode1 → Paused</code>、<code>TestMode1 → Running</code> 这些边都要单独定义，转换表会膨胀一倍，且「调试中暂停」这种组合会变得无法表达。放进子模式后，主状态机的 7 个值保持正交。</p>
+</div>
+
+<h3 id="s5-2"><span class="idx">5.2</span>转换表与拒绝语义</h3>
+
+<div class="sig">static readonly IReadOnlyDictionary&lt;MachineState, IReadOnlyList&lt;MachineState&gt;&gt; Allowed =
+    new Dictionary&lt;MachineState, IReadOnlyList&lt;MachineState&gt;&gt;
+    {
+        { MachineState.Idle,     new[] { MachineState.Homing } },
+        { MachineState.Homing,   new[] { MachineState.Ready, MachineState.Idle, MachineState.Faulted, MachineState.EStopped } },
+        { MachineState.Ready,    new[] { MachineState.Running, MachineState.Homing, MachineState.EStopped } },
+        { MachineState.Running,  new[] { MachineState.Paused, MachineState.Faulted, MachineState.EStopped } },
+        { MachineState.Paused,   new[] { MachineState.Running, MachineState.Homing, MachineState.Faulted, MachineState.EStopped } },
+        { MachineState.Faulted,  new[] { MachineState.Idle, MachineState.EStopped } },
+        { MachineState.EStopped, new[] { MachineState.Idle } }
+    };</div>
+
+<p>把这张表逐行读一遍，可以得到几条设计意图：</p>
+
+<table class="compact">
+<caption><b>表 5-2</b> 转换表中每一条边的意图（含「为什么某些边刻意不存在」）</caption>
+<thead><tr><th style="width:150px">边</th><th>意图 / 缺失边的原因</th></tr></thead>
+<tbody>
+<tr><td><code>Idle → Homing</code></td><td>唯一入口。上电后必须回原，没有「直接启动」的路径</td></tr>
+<tr><td><code>Homing → Ready</code></td><td>回原完成。判定在 <code>ScenarioRunner.Step</code>，不在调度器（§4.2）</td></tr>
+<tr><td><code>Homing → Idle</code></td><td>安全门中断回原。<b>刻意没有 <code>Homing → Paused</code></b>：回原没有可续跑的中间态，恢复只能是重头 <code>HomeReset</code>。若允许 <code>Paused</code>，<code>Resume</code> 的「从当前步继续」会对回原被打断的站做错事</td></tr>
+<tr><td><code>Ready → Running</code></td><td>启动。B3「回原完成后才允许运行」由「<code>Idle</code> 不能直接到 <code>Running</code>」保证</td></tr>
+<tr><td><code>Ready → Homing</code></td><td>重新回原（改配方、换工装后）</td></tr>
+<tr><td><code>Running → Paused</code></td><td>人工暂停或安全门</td></tr>
+<tr><td><code>Paused → Running</code></td><td>恢复。B1「从当前步继续」靠「不重置任何东西」实现（§4.3）</td></tr>
+<tr><td><code>Faulted → Idle</code></td><td>复位后<b>必须重新回原</b>。<b>刻意没有 <code>Faulted → Running</code></b>——报警后不复位直接起机，等于把故障当成没发生</td></tr>
+<tr><td><code>EStopped → Idle</code></td><td>唯一出口，且要求 <code>EmergencyReleased == true</code>。B6「急停不可软件复位」由这条边的守卫实现</td></tr>
+<tr><td colspan="2"><b>所有自转换（<code>X → X</code>）都不在表内</b>：<code>TryTransition(X)</code> 在已是 <code>X</code> 时返回 <code>false</code>。这让「重复按同一个按钮」表现为一次无效操作 + 一条 <code>reason</code>，而不是静默成功</td></tr>
+<tr><td colspan="2"><b><code>Idle</code> / <code>Homing</code> / <code>Ready</code> 都不在 <code>Running</code> 的合法前驱里</b>，只从 <code>Ready</code> 出发。这是「必须先回原」的最终保障——即便 <code>IsHomeDone</code> 判定写错，状态机也拦住</td></tr>
+</tbody>
+</table>
+
+<h4>拒绝语义：为什么返回 <code>reason</code> 而不是抛异常</h4>
+
+<div class="sig">public bool TryTransition(MachineState target, out string reason)
+{
+    var from = Current;
+    if (!Allowed.TryGetValue(from, out var targets) || !Contains(targets, target)) {
+        reason = $"不允许 {from} → {target}";
+        return false;
+    }
+    if (from == MachineState.EStopped &amp;&amp; !EmergencyReleased) {
+        reason = $"不允许 {from} → {target}：物理急停尚未释放（EmergencyReleased 为 false）";
+        return false;
+    }
+    ...
+}</div>
+
+<p>非法转换是<b>可预期的业务情形</b>（操作员可能在不该按的时候按了按钮），不是程序错误，因此用 <code>bool</code> + <code>reason</code> 而非异常。异常留给「调用方无法处理」的情形。上层的处理方式分两类：</p>
+
+<ul>
+<li><code>ScenarioRunner.Start()</code> / <code>Home()</code>：把 <code>reason</code> 包进 <code>InvalidOperationException</code> 抛出——因为这是在程序流程里调用，相位不对说明装配或时序有 bug。</li>
+<li><code>TickScheduler.FaultAll</code>：不抛，只记 Error 日志并继续停站——因为它处在 tick 内部，抛出会中止整拍。</li>
+</ul>
+
+<h3 id="s5-3"><span class="idx">5.3</span>流道步骤生命周期</h3>
+
+<p>与整机状态机相反，流道步骤<b>没有转换表</b>，允许任意跳转（含回跳、跨段跳转）。这是刻意的。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d5-3"></div>
+  <figcaption><b>图 5-2</b> 一条流道的步骤生命周期与四个观测点。<code>Step</code> 是一个整数，由工站自己决定怎么跳；基类只负责三项簿记：<b>进入时刻</b>、<b>跳转历史</b>、<b>回原清理</b>。<code>DummyStation</code> 的五个步骤展示了典型形态。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d5-3">
+stateDiagram-v2
+    direction LR
+    state "Init()" as INIT
+    state "Step = 0（初始）" as S0
+    state "StepEnteredTick = _stationTicks" as ENT
+    state "OnTick 执行中" as TICK
+    state "Goto(lane, N)" as GOTO
+    state "HomeReset()" as HOME
+
+    [*] --> INIT
+    INIT --> S0: Lanes[i] = new LaneState
+    S0 --> TICK: 每 tick 调用
+
+    TICK --> TICK: 本步条件未满足<br/>StepElapsed / WaitUntil 继续等
+    TICK --> GOTO: 条件满足
+    GOTO --> ENT: 记录 StepTransition<br/>（同号跳转只重置计时）
+    ENT --> S0: 新步骤开始
+
+    TICK --> HOME: 回原
+    HOME --> S0: Step = 0、清历史、清等待计时<br/>SetHomeDone(false)、清在检队列
+
+    note right of TICK
+        DummyStation 的五个步骤：
+        WaitTrigger(0) → Raise(10) → Hold(20)
+        → Clear(30) → Done(40)
+        数值显式写死，因为现场日志
+        与回放记录里都是整数
+    end note
+
+    note right of GOTO
+        无转换表：工艺表达需要回跳
+        （重试、跨段跳转都合法）
+        整机层才需要「非法必拒」
+    end note
+</script>
+
+<h4>为什么工站步骤不上转换表</h4>
+
+<p>spec §4.4 的落地注记给出的理由值得完整引用：</p>
+
+<div class="note">
+<span class="t">「不改为状态机」的论证</span>
+<p>「工站步骤跳转是<b>工艺表达</b>（重试回跳、跨段跳转都合法），转换表会退化成随时要破例的约束；整机层的 <code>MachinePhaseMachine</code> 才是需要『非法转换必须被拒绝』的地方，它已经是转换表状态机。」</p>
+<p>换句话说：<b>整机相位是安全约束，流道步骤是工艺描述</b>。前者出错会伤人，后者出错只是产品不良或卡步。用同一套机制约束两者，要么让整机层放松（危险），要么让工站层僵化（迁移时天天破例）。</p>
+</div>
+
+<h4>卡步检测：替代转换表的可观测性</h4>
+
+<p>既然流道步骤不受约束，怎么发现「工站卡住了」？答案是调度器的卡步检测（<code>AccumulateStuck</code>）：</p>
+
+<div class="sig"><span class="cm">// 只在 tickedAll 时调用（所有工站都真跑完）</span>
+var step = lanes[lane].Step;
+if (!t.Primed || step != t.LastStep) {
+    t.Primed = true; t.LastStep = step; t.UnchangedTicks = 1;   <span class="cm">// 首次观测计 1</span>
+    continue;
+}
+t.UnchangedTicks++;
+if (t.UnchangedTicks &gt; StuckThresholdTicks) {              <span class="cm">// 默认 500 拍 = 10s @ 50Hz</span>
+    var msg = station.Id + " lane" + lane + " 卡在 step " + step + " 已 " + t.UnchangedTicks + " tick";
+    if (_warnedStuck.Add((station.Id, lane, step))) {      <span class="cm">// 按三元组去重</span>
+        _stuckWarnings.Add(msg);
+        _log.Write(new LogEntry { At = now, Level = LogLevel.Warn, Station = station.Id, Message = msg });
+    }
+}</div>
+
+<table class="compact">
+<caption><b>表 5-3</b> 卡步检测的四个设计细节</caption>
+<thead><tr><th style="width:170px">细节</th><th>理由</th></tr></thead>
+<tbody>
+<tr><td>只在 <code>tickedAll</code> 时累积</td><td>停机期间步骤号当然不变；照常计数会在每次停机后喷一批假报警</td></tr>
+<tr><td>首次观测计 1</td><td>使 <code>UnchangedTicks</code> 的含义始终是「连续 N 个 tick 停留在本 step」，而不是「与上次相比未变 N 次」</td></tr>
+<tr><td>去重键是 <code>(StationId, lane, step)</code></td><td>消息里带动态计数，拿消息当键等于完全不去重</td></tr>
+<tr><td>只告警不停机</td><td>「可无限等待」的步骤确实存在（等上游来料）。阈值可配（<code>StuckThresholdTicks</code>），由上层决定是否升级处理</td></tr>
+</tbody>
+</table>
+
+<h3 id="s5-4"><span class="idx">5.4</span>轴运动状态</h3>
+
+<p>轴状态是<b>仿真实现的私有状态</b>，不在 Core 的契约里。<code>IMotionSystem</code> 只暴露查询方法（<code>IsMoveDone</code> / <code>IsMoveFaulted</code> / <code>IsHomeDone</code> / <code>IsHomeFaulted</code>），不暴露「当前处于哪个内部阶段」。这样真实驱动实现可以用完全不同的内部结构。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d5-4"></div>
+  <figcaption><b>图 5-3</b> 仿真轴的内部状态与转移（<code>SimulatedMotionSystem.PollAxis</code>）。<b>move 与 home 互斥</b>：进入任一动作都会清掉另一个的 <code>Active</code> 标志。超时判定<b>必须先于</b>完成判定，否则超时分支不可达。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d5-4">
+stateDiagram-v2
+    direction TB
+    state "Idle（无动作）" as I
+    state "MoveActive" as M
+    state "HomeActive" as H
+    state "MoveDone / MoveFault" as MD
+    state "HomeDone / HomeFault" as HD
+
+    [*] --> I
+    I --> M: MoveAbsolute
+    I --> H: StartHome
+    M --> MD: Poll 到期 / 注入故障
+    H --> HD: Poll 到期 / 超时 / 故障
+    M --> H: StartHome（互斥清理）
+    H --> M: MoveAbsolute（互斥清理）
+    M --> I: Stop / EmergencyStop
+    H --> I: Stop / EmergencyStop
+    MD --> I: ClearAlarm
+    HD --> I: ClearAlarm
+    MD --> M: 新动作
+    HD --> H: 新动作
+
+    note right of H
+        超时判定必须先于完成判定：
+        否则 HomeDuration > timeoutMs 时
+        永远先完成，超时分支不可达
+    end note
+</script>
+
+<h4><code>PendingFault</code>：一次性故障注入</h4>
+
+<div class="sig">public void InjectFault(AXIS axis, AxisFaultKind kind)
+{
+    _axes[(int)axis].PendingFault = kind;
+}
+
+<span class="cm">// PollAxis 里消费它：</span>
+if (s.PendingFault != AxisFaultKind.None) {
+    s.HomeFault = s.PendingFault;
+    s.PendingFault = AxisFaultKind.None;   <span class="cm">// 用掉即失效</span>
+    s.HomeActive = false;
+    return;
+}</div>
+
+<p>「本轴下一次完成的 move 或 home 会失败，之后自动失效」——这使 B8（定位失败重试一次后才报警）可以被精确验证：注入一次故障 → 第一次定位失败 → 工站重试 → 第二次成功（<code>PendingFault</code> 已消费）→ 不报警。若要验证「重试后仍失败才报警」，注入两次即可。</p>
+
+<div class="note">
+<span class="t">超时<b>不</b>消费 <code>PendingFault</code></span>
+<p>源码注释明确：「超时不消费 <code>PendingFault</code>：这一次是超时失败，注入的故障留给下一次动作。」若超时也消费它，那么测试「先超时、后故障」的场景时会丢失第二次故障，断言变得难以表达。</p>
+</div>
+
+</section>

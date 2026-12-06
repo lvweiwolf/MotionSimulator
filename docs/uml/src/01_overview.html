@@ -1,0 +1,196 @@
+<!-- ══════════ 第 1 章 ══════════ -->
+<section id="ch1">
+<h2 class="ch"><span class="kicker">Chapter 01</span>设计总览与分层架构</h2>
+
+<p class="lead">本章回答「这个项目是什么、由哪几层构成、边界在哪里」。后续所有类图与时序图都以本章确立的分层与依赖方向为前提；若某张图看起来违背了这里的箭头，那就是实现缺陷而非设计意图。</p>
+
+<h3 id="s1-1"><span class="idx">1.1</span>项目定位</h3>
+
+<p>MotionSimulator 是 LCD 产线运控软件的<b>运行机制重制版</b>，前身为 PCMotionCore（2026-12-05 更名）。它<b>不是</b>一个完整的产线软件，而是把遗留单工程 WinForms 程序（约 8.3 万行）中「整机怎么跑起来」的那部分机制抽取出来，用可测试的形态重建：</p>
+
+<table class="compact">
+<caption><b>表 1-1</b> 本仓库负责与不负责的范围</caption>
+<thead><tr><th style="width:50%">在范围内（已实现并测试）</th><th>不在范围内（后续工作）</th></tr></thead>
+<tbody>
+<tr><td>确定性 tick 调度器与执行门控</td><td>各工站的工艺逻辑（步骤划分、判据、节拍）</td></tr>
+<tr><td>整机相位状态机与非法转换拒绝</td><td>WinForms 操作界面</td></tr>
+<tr><td>工站契约（<code>IStation</code>）与步进基类</td><td>真实硬件适配（LTDMC / LS_EMC / Cognex VisionPro）</td></tr>
+<tr><td>报警中心、报警码目录与遗留号换算</td><td>MES / SCADA / 追溯系统对接</td></tr>
+<tr><td>硬件抽象五接口与整机仿真实现</td><td>单站空转调试入口（spec §9 明确未做）</td></tr>
+<tr><td>工件模型、位置表与跨站移交</td><td>工艺参数表（<code>Dic_AxisParams</code> 等）的抽取与加载</td></tr>
+<tr><td>逐 tick 录制与回放比对</td><td>安全输出完整清单的电气确认（R10）</td></tr>
+</tbody>
+</table>
+
+<div class="note">
+<span class="t">为什么先做机制</span>
+<p>遗留代码把工艺、硬件、UI 与调度缠在同一个 <code>while (true)</code> 循环里：改一个工站的判断条件要先理解整机怎么转，验证一次改动要接上真机。把机制先冻结成有 239 个用例保护的独立层，工艺迁移才能一次只改一个站、一次只验一件事。因此本仓库的完成度判据<b>不是</b>「能生产」，而是「机制正确且可复现」。</p>
+</div>
+
+<h3 id="s1-2"><span class="idx">1.2</span>分层结构与依赖方向</h3>
+
+<p>三个工程构成一条单向依赖链。箭头方向是<b>编译期强制</b>的：<code>MotionSimulator.Core.csproj</code> 只引用基类库，没有别的工程可引。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d1-1"></div>
+  <figcaption><b>图 1-1</b> 工程分层与依赖方向。Core 位于中心，向上被测试与仿真驱动，向下只依赖 BCL；所有硬件能力以接口形式注入，因此 Core 的依赖集合里不存在任何具体设备 SDK。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d1-1">
+flowchart TB
+    subgraph T["测试与验收"]
+        TESTS["MotionSimulator.Core.Tests<br/>xUnit · 239 例"]
+    end
+
+    subgraph S["仿真实现层（可替换）"]
+        SIM["MotionSimulator.Simulation<br/>内存 IO · 虚拟时钟 · 轴模型<br/>脚本化视觉/设备 · 录制回放"]
+    end
+
+    subgraph C["机制核心（无 UI、无硬件依赖）"]
+        CORE["MotionSimulator.Core<br/>调度器 · 整机状态机 · 工站契约<br/>报警中心 · 工件追踪 · 时钟"]
+    end
+
+    subgraph I["抽象接口层（定义在 Core 内）"]
+        IFACE["IClock · IIoBus · IMotionSystem<br/>IVisionSystem · IDeviceChannel<br/>ILogSink · ISafetyEvaluator"]
+    end
+
+    subgraph HW["未来：真实硬件适配"]
+        REAL["MotionSimulator.Hardware.LS_EMC<br/>LTDMC 轴卡 · Cognex 视觉<br/>ADB 设备通道"]
+    end
+
+    BCL["基类库 mscorlib / System / System.Core"]
+
+    TESTS --> SIM
+    TESTS --> CORE
+    SIM -. "实现接口" .-> IFACE
+    SIM --> CORE
+    REAL -. "实现接口" .-> IFACE
+    REAL --> CORE
+    CORE --> IFACE
+    CORE --> BCL
+
+    classDef core fill:#e8eff8,stroke:#1f4f8b,stroke-width:2px,color:#1a1d21
+    classDef sim fill:#e9f5ee,stroke:#1f6b45,stroke-width:1.5px,color:#1a1d21
+    classDef test fill:#fdf4e3,stroke:#8a5a00,stroke-width:1.5px,color:#1a1d21
+    classDef future fill:#f6f7f9,stroke:#6b7480,stroke-width:1px,stroke-dasharray:4 3,color:#444b54
+    class CORE core
+    class SIM sim
+    class TESTS test
+    class REAL future
+    class IFACE,BCL future
+</script>
+
+<p>依赖方向的铁律是「<b>Core 不引用 Simulation，也不引用任何 Hardware 工程</b>」。这条不靠代码评审维持，而由 <code>ArchitectureTests</code> 在每次 <code>dotnet test</code> 时反射校验：</p>
+
+<div class="sig"><span class="cm">// tests/MotionSimulator.Core.Tests/ArchitectureTests.cs</span>
+[Fact] public void Core_DoesNotReference_Simulation()
+[Fact] public void Core_DoesNotReference_UiOrVendorAssemblies()
+    禁列表：System.Windows.Forms, System.Drawing,
+            yu.Infrastructure, Cognex.VisionPro, Cognex.VisionPro.Core
+[Fact] public void Core_ReferencesOnly_BaseClassLibrary()
+    白名单：mscorlib, System, System.Core, netstandard, System.Runtime</div>
+
+<div class="note warn">
+<span class="t">白名单而非黑名单</span>
+<p>负面清单挡不住「顺手引一个第三方包」——新包名不在禁列表里就悄悄通过。正面白名单强迫任何新增依赖必须显式改这张表，改表这个动作本身就会在评审中被看见。<code>netstandard</code> 与 <code>System.Runtime</code> 是 net48 SDK 自动带入的转发层，不构成实质依赖，故一并放行。</p>
+</div>
+
+<h3 id="s1-3"><span class="idx">1.3</span>包结构与关注点地图</h3>
+
+<p>Core 内部按<b>关注点</b>分包，而非按类型分包。每包对应一个「将来会因为什么它自己的原因被改」的答案——这是 <code>AGENTS.md §4.1</code> 的文件组织判据在包一级的体现。</p>
+
+<table>
+<caption><b>表 1-2</b> Core 命名空间与职责边界</caption>
+<thead><tr><th style="width:112px">命名空间</th><th style="width:150px">核心类型</th><th>职责与「为什么会被改」</th></tr></thead>
+<tbody>
+<tr><td><code>Scheduling</code></td><td><code>TickScheduler</code><br/><code>TickResult</code></td><td>单 tick 的原子执行序列、执行门控、卡步检测、耗时观测。<b>随调度策略变化而改。</b></td></tr>
+<tr><td><code>Machine</code></td><td><code>MachinePhaseMachine</code><br/><code>SafetyEvaluator</code><br/><code>MachineState</code></td><td>整机相位与合法转换表、每 tick 安全评估（急停/四门）。<b>随安全策略与整机流程变化而改。</b></td></tr>
+<tr><td><code>Stations</code></td><td><code>IStation</code> · <code>StepStationBase</code><br/><code>StationContext</code> · <code>StationRegistry</code><br/><code>LaneState</code> · <code>StepTransition</code></td><td>工站契约、步进原语、能力入口、执行顺序声明。<b>随「工站能被允许做什么」变化而改。</b></td></tr>
+<tr><td><code>Alarms</code></td><td><code>AlarmCenter</code> · <code>AlarmCatalog</code><br/><code>AlarmRecord</code> · <code>SafeOutputs</code><br/><code>LegacyAlarmCodes</code></td><td>报警汇聚、报警码唯一事实源、安全输出清单、遗留号换算。<b>随码表与安全输出清单变化而改。</b></td></tr>
+<tr><td><code>Workpieces</code></td><td><code>Workpiece</code> · <code>WorkpieceTracker</code></td><td>工件身份与检测数据、位置表（唯一事实源）。<b>随追溯模型与流转语义变化而改。</b></td></tr>
+<tr><td><code>Io</code></td><td><code>IIoBus</code> · <code>INPUT</code>(180) · <code>OUTPUT</code>(108)</td><td>IO 抽象与点表。<code>INPUT</code>/<code>OUTPUT</code> 由脚本生成，<b>只随电气点表变化而改</b>。</td></tr>
+<tr><td><code>Motion</code></td><td><code>IMotionSystem</code> · <code>AXIS</code> · <code>AxisFaultKind</code></td><td>轴运动抽象，成员与遗留 <code>CardInterface</code> 一一对应。<b>随轴卡能力变化而改。</b></td></tr>
+<tr><td><code>Vision</code></td><td><code>IVisionSystem</code> · <code>IVisionJob</code></td><td>视觉抽象：发起 + 每 tick 轮询。<b>随相机/算法协议变化而改。</b></td></tr>
+<tr><td><code>Devices</code></td><td><code>IDeviceChannel</code> · <code>IDeviceJob</code></td><td>设备命令通道（ADB / TCP）：发起 + 轮询。<b>随设备协议变化而改。</b></td></tr>
+<tr><td><code>Clock</code></td><td><code>IClock</code> · <code>SystemClock</code></td><td>唯一时间源。<b>文件路径本身被 §3 约束引用，不得拆分。</b></td></tr>
+<tr><td><code>Logging</code></td><td><code>ILogSink</code> · <code>LogEntry</code> · <code>NullLogSink</code></td><td>结构化日志（含工站/流道/步骤定位）。<b>随日志消费方变化而改。</b></td></tr>
+</tbody>
+</table>
+
+<figure>
+  <div class="mmd-host" data-src="d1-2"></div>
+  <figcaption><b>图 1-2</b> Core 内部包的依赖关系。箭头表示「A 知道 B 的存在」。调度包是唯一的汇编点：它同时认识工站、机器、报警、工件与全部硬件接口；反之，工站包不认识调度包，机器包不认识工站包——这保证了内层可独立测试。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d1-2">
+flowchart LR
+    SCH["Scheduling<br/>调度"]
+    STA["Stations<br/>工站"]
+    MAC["Machine<br/>整机"]
+    ALM["Alarms<br/>报警"]
+    WP["Workpieces<br/>工件"]
+    LOG["Logging<br/>日志"]
+    HW["Io / Motion / Vision / Devices<br/>Clock"]
+    GEN["脚本生成<br/>INPUT · OUTPUT · AXIS · LegacyEnums"]
+
+    SCH --> STA
+    SCH --> MAC
+    SCH --> ALM
+    SCH --> WP
+    SCH --> LOG
+    SCH --> HW
+    MAC --> ALM
+    MAC --> HW
+    MAC --> LOG
+    STA --> ALM
+    STA --> WP
+    STA --> HW
+    STA --> LOG
+    ALM --> STA
+    ALM --> HW
+    WP --> STA
+    GEN -.-> HW
+    GEN -.-> ALM
+
+    classDef sch fill:#e8eff8,stroke:#1f4f8b,stroke-width:2px,color:#1a1d21
+    classDef gen fill:#f6f7f9,stroke:#6b7480,stroke-dasharray:4 3,color:#444b54
+    class SCH sch
+    class GEN gen
+</script>
+
+<div class="note">
+<span class="t">一处看起来可疑的循环：Stations ⇄ Alarms / Workpieces</span>
+<p>图 1-2 里 <code>Stations → Alarms</code> 与 <code>Alarms → Stations</code> 同时存在，看似循环依赖。实际不是：<code>AlarmRecord</code> 需要一个 <code>StationId</code> 字段（报警要知道是哪个站报的），而 <code>StationContext</code> 需要一个 <code>AlarmCenter</code>（工站要能报警）。两者都在 C# 的同一程序集内，命名空间互引不产生装配级循环；<code>StationId</code> 是纯枚举，不携带行为，因此不构成实质耦合。工件同理：<code>WorkpieceTracker</code> 用 <code>StationId</code> 做键，<code>StationContext</code> 用 tracker 定位工件。</p>
+</div>
+
+<h3 id="s1-4"><span class="idx">1.4</span>六条硬约束</h3>
+
+<p>以下六条是「违反即回归」的约束。它们不是风格偏好，每一条都对应一个已发生过的具体缺陷或一个不可协商的外部限制。</p>
+
+<table>
+<caption><b>表 1-3</b> 硬约束及其来源与验证方式</caption>
+<thead><tr><th style="width:32px">#</th><th style="width:150px">约束</th><th>为什么</th><th style="width:170px">如何验证</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td><b>net48 + C# 7.3</b><br/>不得升级</td><td>Cognex VisionPro v59.2 的 <code>Cognex.VisionPro.dll</code> 引用 <code>System.Windows.Forms</code> / <code>System.Design</code>，只支持 .NET Framework。没有升 .NET 8 的选项。</td><td>工程文件 <code>TargetFramework</code>；构建即验</td></tr>
+<tr><td class="num">2</td><td><b>依赖单向</b><br/>Simulation → Core</td><td>Core 必须能在无 UI、无硬件的环境下被测。反向引用会让「机制测试」依赖「仿真实现」。</td><td><code>ArchitectureTests</code> 三条用例</td></tr>
+<tr><td class="num">3</td><td><b>确定性</b><br/>Core 不读墙钟</td><td>同样的输入序列必须产生同样的执行序列，否则回放比对失效、故障无法复现。<code>DateTime</code>/<code>Stopwatch</code> 只允许出现在 <code>Clock/SystemClock.cs</code>；<code>TickScheduler</code> 里的 <code>Stopwatch</code> 仅做性能观测，不进记录、不参与分支。禁止 <code>Random</code>；<code>Dictionary</code> 只做查找，枚举顺序不得影响行为。</td><td>源码扫描 + 用例（<code>Active</code> 显式排序等）</td></tr>
+<tr><td class="num">4</td><td><b>单线程 tick</b><br/>不引入贯穿工站的 async/await</td><td>async 会引入真并发，破坏确定性与回放。15 站 × 50Hz 的单线程扫描已足够，并发收益远小于调试成本。</td><td>接口形状（<code>IVisionJob</code> 不返回 <code>Task</code>）</td></tr>
+<tr><td class="num">5</td><td><b>每 tick 原子</b><br/>快照 → 评估 → 推站 → 轮询 → 提交 → 推时钟</td><td>让上游写输出、下游读输入在同一拍内看到一致镜像，行为可复现（详见 §4.1）。</td><td><code>SchedulerTests</code> · <code>IoBusTests</code></td></tr>
+<tr><td class="num">6</td><td><b>工站禁止阻塞</b><br/>API 形状让阻塞写不出来</td><td><code>StationContext</code> 不暴露 <code>Thread.Sleep</code> / <code>Task.Wait</code>，也拿不到原始硬件句柄。阻塞一拍就是整机停一拍。</td><td>类型表面（可用成员集）</td></tr>
+</tbody>
+</table>
+
+<div class="note warn">
+<span class="t">约束 5 的完整表述</span>
+<p>顺序是 <code>BeginSnapshot → Safety.Evaluate → Phase.Evaluate → 推工站 → axes.Poll → Commit → 推进时钟</code>，并且<b>只有 <code>Homing</code> / <code>Running</code> 推进工站</b>。这两点常被记混：前者是「一拍内部的一致性」，后者是「哪些状态允许跑」。§4.1 的时序图把两者画在一起。</p>
+</div>
+
+<h4>约束如何变成 API 形状</h4>
+
+<p>「不靠纪律、靠形状」是本项目反复使用的手法。三处典型：</p>
+
+<ul>
+<li><b>禁止阻塞</b> → <code>StationContext</code> 上没有任何阻塞成员。工站想「等 200ms」，只能调 <code>StepElapsed(ctx, lane, 200)</code>，它读的是工站自己的 tick 计数。</li>
+<li><b>禁止并发</b> → <code>IVisionSystem.Start</code> 返回 <code>IVisionJob</code>（一个带 <code>IsCompleted</code> 的轮询对象），而不是 <code>Task&lt;T&gt;</code>。<code>await</code> 无从下手。</li>
+<li><b>禁止直读墙钟</b> → <code>StationContext.Now</code> 的类型是 <code>TimeSpan</code> 而非 <code>DateTime</code>，且由调度器在 tick 开头采样一次后传下来。工站拿不到「当前系统时间」这个概念。</li>
+</ul>
+
+</section>

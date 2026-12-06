@@ -1,0 +1,324 @@
+<!-- ══════════ 第 6 章 ══════════ -->
+<section id="ch6">
+<h2 class="ch"><span class="kicker">Chapter 06</span>行为契约与设计决策</h2>
+
+<p class="lead">本章是文档的「验收面」。B1–B20 是不可协商的运行语义——改掉任何一条都会造成现场事故或批次追溯断裂。每条契约都指向具体测试；「关键决策」一节记录那些看起来可以更简单、但实际不能更简单的选择。</p>
+
+<h3 id="s6-1"><span class="idx">6.1</span>B1–B20 契约矩阵</h3>
+
+<h4>基线契约 B1–B10（运行机制）</h4>
+
+<table class="compact">
+<caption><b>表 6-1</b> 基线 spec §5 的十条运行语义与验证方式</caption>
+<thead><tr><th style="width:32px">#</th><th style="width:255px">契约</th><th style="width:170px">遗留证据</th><th>验证</th></tr></thead>
+<tbody>
+<tr><td class="num">B1</td><td>暂停/报警后恢复，工站<b>从当前步继续</b>，不重头开始</td><td><code>AutoRun.cs:239-252</code>（<code>RunStep</code> 不重置）</td><td><code>PauseResume_ContinuesFromCurrentStep</code>：断言恢复后每流道 <code>Step &gt;=</code> 暂停前</td></tr>
+<tr><td class="num">B2</td><td>恢复时 <code>Wait()</code> 计时基准重设</td><td><code>Start()</code> 里 <code>ActionList[i].Now()</code></td><td>结构性实现：暂停期间 <code>_stationTicks</code> 冻结，等待天然不含暂停时间（§4.3）</td></tr>
+<tr><td class="num">B3</td><td>回原完成后才允许运行</td><td><code>AutoRun.cs:835-841</code>（<code>AutoPro</code> 判 <code>AutoHomeOK</code>）</td><td>转换表：<code>Idle</code> 不在 <code>Running</code> 的前驱里</td></tr>
+<tr><td class="num">B4</td><td>全部工站回原完成才算完成</td><td><code>AutoRun.cs:816-834</code></td><td><code>Home_DoesNotBecomeReady_UntilEveryStationDone</code>：50-tick 慢站</td></tr>
+<tr><td class="num">B5</td><td>安全门打开 → 停机且<b>不弹报警框</b>，只记日志</td><td><code>MainForm.cs</code> <code>SafeSenser()</code></td><td><code>SafetyTests</code>：断言日志有、<code>AlarmCenter</code> 无</td></tr>
+<tr><td class="num">B6</td><td>急停 → 停机，且<b>不可软件复位</b></td><td><code>MainForm.cs</code> <code>EMG()</code></td><td><code>EmergencyStop_OverridesRunning_AndRequiresHoming</code></td></tr>
+<tr><td class="num">B7</td><td>报警时按 <code>PauseStop</code> 标志关闭安全输出</td><td><code>AutoRun.cs:375-384</code></td><td>断言 <code>SafeOutputs</code> 全部为 false</td></tr>
+<tr><td class="num">B8</td><td>轴定位失败重试 1 次后才报警</td><td><code>AxMoveClass.cs:142-156</code>（<code>MoveNum &gt; 1</code>）</td><td>第二次失败才 <code>RaiseAlarm</code>；<b>框架层尚无封装原语</b>（R12）</td></tr>
+<tr><td class="num">B9</td><td>轴回原超时用参数表里的 <code>HomeTime</code></td><td><code>Axhome.cs:84</code>（<code>DelayT</code>）</td><td>超时阈值来自配置，不是硬编码</td></tr>
+<tr><td class="num">B10</td><td>非轴类报警码与遗留一致；轴类用稳定码 + <code>LegacyCode</code></td><td><code>AutoRun.cs:299-363</code></td><td><code>AlarmTests</code> + <code>DataIntegrityTests</code>：逐点比对 180 个 IO</td></tr>
+</tbody>
+</table>
+
+<h4>跨站契约 B11–B20（工件与流水）</h4>
+
+<table class="compact">
+<caption><b>表 6-2</b> 跨站 spec §7 的十条契约与验证方式</caption>
+<thead><tr><th style="width:32px">#</th><th style="width:280px">契约</th><th>验证方式</th></tr></thead>
+<tbody>
+<tr><td class="num">B11</td><td>站间移交移动的是同一引用：上游 <code>TryTransfer</code> 后，下游读到的 <code>wp</code> 与上游持有的是同一实例</td><td><code>ReferenceEquals</code> 断言</td></tr>
+<tr><td class="num">B12</td><td>迟到结果可见：移交后向 <code>wp</code> 写 <code>RecordTest</code>/<code>Judge</code>，下游读到更新后的 <code>State</code></td><td>跨站场景测试</td></tr>
+<tr><td class="num">B13</td><td>位置表唯一事实源：每个 <code>(站,流道)</code> 至多一个工件；同一工件至多占一个槽位</td><td>遍历 <code>Active</code> 断言无重复</td></tr>
+<tr><td class="num">B14</td><td>下游占用时 <code>TryTransfer</code> 返回 <code>false</code>，上游槽位不变、目标槽位不变</td><td>双站填充场景</td></tr>
+<tr><td class="num">B15</td><td>同一流道多工件在检：完成回调按发起顺序触发</td><td>三个 job 乱序完成（后发先至）断言顺序</td></tr>
+<tr><td class="num">B16</td><td>回原清空位置表与在检队列</td><td><code>HomeReset</code> 后 <code>Active</code> 为空；回原周期内上件、回原结束清队列</td></tr>
+<tr><td class="num">B17</td><td>报警<b>不</b>清位置表</td><td>触发报警后 <code>Active</code> 不变（<b>无变异验证</b>：它是「什么都不做」的契约）</td></tr>
+<tr><td class="num">B18</td><td>工件 ID 全生命周期唯一，重号抛 <code>ArgumentException</code></td><td>重复 <code>Create</code></td></tr>
+<tr><td class="num">B19</td><td>录制含工件 ID，旧录制缺字段按 <code>steps.Length</code> 个空串解析</td><td>手写无 <code>"wp"</code> 的 JSON 行解析</td></tr>
+<tr><td class="num">B20</td><td><code>Core</code> 不因本设计新增对 WinForms / Drawing 的引用</td><td><code>ArchitectureTests</code> 重跑</td></tr>
+</tbody>
+</table>
+
+<div class="note">
+<span class="t">B 编号的用法</span>
+<p>这些编号在提交信息、测试方法名、代码注释里被直接引用（例如 <code>// B17：报警不清在检作业队列</code>）。它们的价值在于<b>让评审能只凭编号判断改动是否越界</b>：一个改动如果动了 B1 的行为，评审立刻知道要重新跑哪几条测试，而不必重新理解全部机制。</p>
+</div>
+
+<h3 id="s6-2"><span class="idx">6.2</span>关键决策与理由</h3>
+
+<p>以下每条都是「看起来可以更简单，但实际不能更简单」的选择。理由被完整保留，因为<b>没有理由的决策会在下一次重构时被推翻</b>。</p>
+
+<div class="mmd-host" data-src="d6-1"></div>
+<script type="text/plain" class="mmd-src" id="d6-1">
+flowchart TB
+    Q["设计选择"] --> Q1["为什么保留 switch 而不上 DSL / async？"]
+    Q --> Q2["为什么不为每条流道建独立 IStation？"]
+    Q --> Q3["为什么双流道共用一个工站文件？"]
+    Q --> Q4["为什么工件用共享引用而非值拷贝？"]
+    Q --> Q5["为什么在检队列放基类而非各站自写？"]
+    Q --> Q6["为什么不给工站 Stop() 方法？"]
+    Q --> Q7["为什么手写 JSON 而不引序列化库？"]
+
+    Q1 --> A1["迁移是 1 人做 15 个站<br/>switch 与遗留 1:1 可逐 case diff<br/>DSL 会变成逃生舱满地的伪抽象<br/>async 破坏确定性与回放"]
+    Q2 --> A2["两条流道共享同一批 IO 点<br/>遗留用 i 偏移选流道<br/>拆成两个 IStation 会让<br/>共享气缸这类耦合无处安放"]
+    Q3 --> A3["保持「一站 = 一文件 = 一个 Tick」<br/>与遗留 1:1 对应<br/>迁移时最容易对照"]
+    Q4 --> A4["上游先放行、结论后补的前提<br/>迟到的检测结果写进 wp 后<br/>所有持有者立即可见"]
+    Q5 --> A5["三种错误模式都不会当场报错<br/>丢件 / 串件 / 乱序<br/>只在追溯时暴露 → 必须一份实现"]
+    Q6 --> A6["停机由调度器门控完成<br/>不改相位就没人推工站<br/>给工站 Stop 会让「谁负责停」有两个答案"]
+    Q7 --> A7["录制文件进版本库、跨机器 diff<br/>任何库的默认行为变化<br/>都会污染历史字节"]
+
+    classDef q fill:#e8eff8,stroke:#1f4f8b,color:#1a1d21
+    classDef a fill:#f6f7f9,stroke:#6b7480,color:#232a33
+    class Q,Q1,Q2,Q3,Q4,Q5,Q6,Q7 q
+    class A1,A2,A3,A4,A5,A6,A7 a
+</script>
+
+<h4>决策一：保留 <code>switch</code>，不上 DSL 也不上 async</h4>
+
+<p>三条独立理由，任何一条单独成立都足以否定 DSL/async 方案：</p>
+
+<ol>
+<li><b>可对照性</b>：迁移是 1 人做 15 个工站。<code>switch</code> 与遗留 1:1 对应，可以逐 case 对照 diff，错漏可发现；声明式 DSL 会失去这层对应。</li>
+<li><b>工艺的真实复杂度</b>：真实工艺里有大量「遍历 2 条流道 × 检查若干条件」的嵌套分支，DSL 会变成逃生舱满地的伪抽象。</li>
+<li><b>确定性</b>：<code>async/await</code> 会引入真正的并发，破坏确定性与回放——而回放是本项目验证手段的基础。</li>
+</ol>
+
+<p>改进的是<b>框架</b>而不是写法：每站把裸数字换成 <code>enum Steps : int</code>（机械、可审、可 diff），基类补上步骤计时、超时、跳转追踪。<code>DummyStation</code> 就是范例——步骤号显式写死数值，因为现场日志与回放记录里是整数，改值会让历史记录对不上。</p>
+
+<h4>决策二：不为每条流道建独立 <code>IStation</code></h4>
+
+<p>遗留用 <code>ActionFunction[] Action = new ActionFunction[2]</code>，两条流道的步骤号各自独立推进（<code>Action[0].RunStep</code> 与 <code>Action[1].RunStep</code> 可以差很多）。新设计<b>不</b>为每条流道建独立 <code>IStation</code>，而是让一个工站持有 <code>LaneCount</code> 个 <code>LaneState</code>，在 <code>Tick</code> 内依次推进所有流道。</p>
+
+<p>理由：遗留的双流道逻辑本来就写在<b>同一个方法</b>里、共享同一批 IO 点（如 <code>MotionMain.Motion.OutPut(OUTPUT.LCD测试1_1光源开启 + 2 * i, false)</code> 用 <code>i</code> 偏移选流道）。拆成两个独立 <code>IStation</code> 会让「两条流道共享一个气缸」这类耦合无处安放。</p>
+
+<h4>决策三：在检队列放基类，不放工站</h4>
+
+<p>基线 spec 的 R12 记录了同型教训：把通用机制「留给工站」，结果是每个工站写一遍、bug 各不相同。在检队列的三种错误模式（<b>丢件、串件、乱序</b>）都不会当场报错，只在追溯时暴露，因此必须一份实现。</p>
+
+<table class="compact">
+<caption><b>表 6-3</b> 在检队列三种错误模式与基类的防护</caption>
+<thead><tr><th style="width:90px">错误</th><th style="width:200px">典型成因</th><th>基类如何防护</th></tr></thead>
+<tbody>
+<tr><td><b>丢件</b></td><td>作业完成但回调没跑，工件状态永久 <code>Pending</code></td><td><code>DrainCompletedJobs</code> 每拍从队头扫描；<code>HomeReset</code> 后统计丢了几件</td></tr>
+<tr><td><b>串件</b></td><td>job 与工件的绑定靠闭包捕获，捕获错了对象</td><td><code>workpiece</code> 是 <code>TrackJob</code> 的<b>显式参数</b>，作业归属可查；回调直接拿到 <code>wp</code></td></tr>
+<tr><td><b>乱序</b></td><td>后发的先完成，先发的结论被后者覆盖</td><td>「遇到第一个未完成就停」保证回调顺序 == 发起顺序（B15）</td></tr>
+</tbody>
+</table>
+
+<h4>决策四：报警不升级转换表</h4>
+
+<p>见 §4.1 的 <code>FaultAll</code>。当报警发生在 <code>Idle</code>/<code>Homing</code>/<code>Ready</code>（这些状态到 <code>Faulted</code> 无合法边）时，系统<b>不伪造转换</b>、不放宽表，而是停站 + 调 <code>OnFault</code> + 记 Error + 置 <code>FaultedMidTick</code>。放宽转换表的诱惑很大（「加一条边就好了」），但那样 <code>Faulted</code> 就不再是「可复位的故障态」，而变成「任何时刻都可能出现的兜底态」——它的语义会被稀释到没有意义。</p>
+
+<h3 id="s6-3"><span class="idx">6.3</span>设计稿与实现的偏差</h3>
+
+<p>设计基线（spec）是 2026-11-30 写的，实现到 2026-12-06 已迭代多轮。以下是<b>实际偏离设计稿</b>的地方。全部偏差都是实现更正确或更保守，无一是偷工。</p>
+
+<table>
+<caption><b>表 6-4</b> 设计稿与当前实现的偏差清单</caption>
+<thead><tr><th style="width:140px">项</th><th style="width:200px">设计稿</th><th style="width:200px">实现</th><th>为什么实现更对</th></tr></thead>
+<tbody>
+<tr><td><code>IStation</code> 流道表达</td><td><code>int Lane { get; }</code>（0=单实例，1/2=双流道）</td><td><code>int LaneCount</code> + <code>LaneState[] Lanes</code></td><td>设计稿的 <code>Lane</code> 语义含混：它到底是「本站有几条道」还是「本站是第几条道」？<code>LaneCount</code> + 数组让「一个工站持有 N 条流道」这件事在类型上无歧义</td></tr>
+<tr><td><code>StationContext</code> 等待</td><td>只有 <code>WaitUntil(cond, timeoutMs, out timedOut)</code></td><td>增加 <code>string key</code> 参数；等待计时字典在 <code>StepStationBase</code></td><td>无 key 时不同流道/不同步骤的等待会共用一份计时——两个流道各自等 200ms，会互相把对方的计时推进</td></tr>
+<tr><td>报警快照</td><td><code>RaiseAlarm(code, message)</code></td><td><code>RaiseAlarm(code, message, lane, step, axis?)</code></td><td>设计稿的报警记录缺少定位信息；实现强制带上流道与步骤，轴类还强制带轴号</td></tr>
+<tr><td>B2 等待基准</td><td>「恢复时 <code>Wait()</code> 计时基准重设」</td><td>不做重设：暂停期间 <code>_stationTicks</code> 冻结</td><td>设计稿那句描述的是遗留的墙钟写法。行为契约（暂停不计入等待）已由结构实现，2026-12-06 裁定「注释错、实现对」并关闭</td></tr>
+<tr><td><code>StartHome</code> 超时</td><td>遗留三段回原各带独立 <code>DelayT</code></td><td>单次调用 + 整段总超时 <code>timeoutMs</code></td><td>三段之间的超时配比属于驱动实现细节，不该进入机制层契约。迁移时须按整段耗时估超时值</td></tr>
+<tr><td><code>StepStationBase</code> 步骤计时</td><td><code>StepElapsed</code> 用 <code>ctx.TickCount - StepEnteredTick</code></td><td>用 <code>_stationTicks - StepEnteredTick</code>（工站自己的计数）</td><td><code>ctx.TickCount</code> 是调度器全局 tick，暂停期间仍在增长；用它做差会把暂停时长算进等待</td></tr>
+<tr><td><code>Workpiece</code> 报废</td><td>无 <code>ScrapReason</code> 字段</td><td><code>ScrapReason</code> 独立字段（提交 <code>5c7315d</code>）</td><td>复用 <code>NgReason</code> 会丢掉「为什么报废」与「为什么判 NG」中的一条，追溯时信息不全</td></tr>
+<tr><td>单站空转调试</td><td>spec §9 列为机制阶段不做</td><td>仍未做：<code>ScenarioRunner.Build()</code> 要求至少一个工站</td><td>不是偏差，是<b>已知缺口</b>。接第一个真实工站时一并做</td></tr>
+<tr><td>安全输出清单</td><td><code>SafeOutputs.All</code> 应列出全部安全输出</td><td>只有 4 项</td><td><b>已知缺口</b>（R10）：完整清单须对照电气图纸逐点判定气缸阀型与安全态，在此之前只作「已知必须断电」的最小集，不宣称完整</td></tr>
+<tr><td>接线表外置</td><td>spec §4.6 要求接线表独立成配置文件</td><td><code>WiringMap</code> 仍是代码内硬编码，当前场景用空表</td><td><b>已知缺口</b>（R13）：现场改接线表需重新编译</td></tr>
+</tbody>
+</table>
+
+<div class="note warn">
+<span class="t">偏差表该怎么用</span>
+<p>读设计稿写实现时，<b>以本表为准</b>。设计稿是「当时认为对的形态」，本表是「现在实际在跑的形态」。两者冲突处，代码与测试是唯一事实源——本表只是把差异显式记录下来，避免下一个人照着设计稿「修正」实现。</p>
+</div>
+
+</section>
+
+<!-- ══════════ 第 7 章 ══════════ -->
+<section id="ch7">
+<h2 class="ch"><span class="kicker">Chapter 07</span>已知缺口与演进路线</h2>
+
+<p class="lead">本章如实记录「机制尚未完备」的地方。<b>不要误以为机制已经完备</b>——接真实工站前仍需补齐以下项。每条都标注了「为什么现在没法做」，因为缺口最常见的坑是「看起来随手就能补」。</p>
+
+<table>
+<caption><b>表 7-1</b> 当前已核实的缺口（2026-12-06）</caption>
+<thead><tr><th style="width:32px">#</th><th style="width:160px">缺口</th><th style="width:220px">现状</th><th>为什么现在没法做 / 需要什么才能定</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td><b>设备气压检测</b></td><td><code>INPUT.设备气压检测</code> 只存在于点表，Core 中<b>无消费者</b>——气压异常不会停机</td><td>语义未定：报警写在哪一级（全局 / 工站）、是否允许运行中降级。定清后再实现</td></tr>
+<tr><td class="num">2</td><td><b>接线表外置</b></td><td><code>WiringMap</code> 仍是代码内硬编码表，当前场景用空表</td><td>spec §4.6 要求独立配置文件（它是电气事实不是软件设计）。接真机前须外置，并在 <code>ScenarioRunner.Build</code> 校验：目标点必须属外部设备输入、同一输入不得被多条 link 指向</td></tr>
+<tr><td class="num">3</td><td><b>B8 重试原语</b></td><td><code>StepStationBase</code> 尚无封装原语，只有 <code>LaneState.RetryCount</code> 字段</td><td>可重试错误边界与重试间隔要等真机驱动细节才能定 API。14 个工站各写一遍重试会产生 14 套 bug</td></tr>
+<tr><td class="num">4</td><td><b>单站空转调试</b></td><td><code>ScenarioRunner.Build()</code> 要求至少一个工站（空集合抛异常）</td><td>spec §9 明确机制阶段不做。验收用 <code>DummyStation</code> 补位已能跑通整机，但逐站调试还要一个「只装这一站 + 假站占位」的组装入口</td></tr>
+<tr><td class="num">5</td><td><b>B17 无变异验证</b></td><td>它是「报警时不清位置表」，没有可改坏的现存代码，只有用例</td><td>不是缺陷，是验证方法的边界：做不到「改坏实现让测试变红」，因为实现是「什么都不做」</td></tr>
+<tr><td class="num">6</td><td><b>安全输出完整清单</b></td><td><code>SafeOutputs.All</code> 只列 4 项</td><td>R10：须对照电气图纸逐点判定气缸阀型与安全态（单控阀断电泄压复位、双控阀断电保持原位，哪一种是安全态取决于机械设计）</td></tr>
+<tr><td class="num">7</td><td><b>UI 与真实硬件适配</b></td><td>尚未开始</td><td>默认在本仓库范围之外：<code>MotionSimulator.Hardware.*</code> 与 UI 工程是后续独立项目</td></tr>
+</tbody>
+</table>
+
+<h4>迁移路线（按依赖关系排定，不是按文件顺序）</h4>
+
+<figure>
+  <div class="mmd-host" data-src="d7-1"></div>
+  <figcaption><b>图 7-1</b> 从当前机制层到实机运行的路线。前两步是<b>前置条件</b>（缺陷 1/2/6），第三步起才是工站迁移。每一步都有明确的回退点。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d7-1">
+flowchart TB
+    A["当前：机制层完成<br/>239 例测试 · 0 警告 0 错误"] --> B
+
+    subgraph P["前置：上机前必须补齐"]
+        B["补齐气压检测语义<br/>（缺口 1）"]
+        C["WiringMap 外置成配置文件<br/>+ Build 期校验（缺口 2 / R13）"]
+        D["安全输出清单对照电气图纸确认<br/>（缺口 6 / R10）"]
+    end
+
+    subgraph M["迁移：逐站进行"]
+        E["单站空转调试入口<br/>（缺口 4）"]
+        F["接第一个真实工站<br/>验证 B8 重试原语（缺口 3）"]
+        G["其余 13 站按引用数排序迁移"]
+        H["并行干跑：新旧对照<br/>分阶段切换 + 明确回退点"]
+    end
+
+    subgraph L["后续：本仓库范围外"]
+        I["MotionSimulator.Hardware.*<br/>LTDMC 轴卡 · Cognex 视觉 · ADB 通道"]
+        J["WinForms UI<br/>数据源 = StationRegistry + 结构化日志"]
+    end
+
+    B --> E
+    C --> F
+    D --> F
+    E --> F
+    F --> G
+    G --> H
+    H --> I
+    H --> J
+
+    classDef now fill:#e8eff8,stroke:#1f4f8b,stroke-width:2px,color:#1a1d21
+    classDef pre fill:#fdf4e3,stroke:#8a5a00,color:#1a1d21
+    classDef mig fill:#e9f5ee,stroke:#1f6b45,color:#1a1d21
+    classDef late fill:#f6f7f9,stroke:#6b7480,stroke-dasharray:4 3,color:#444b54
+    class A now
+    class B,C,D pre
+    class E,F,G,H mig
+    class I,J late
+</script>
+
+<div class="note bad">
+<span class="t">迁移期最大的风险不是机制，是「仿真通过 ≠ 实机通过」</span>
+<p>R5 记录得直白：「无实机，仿真通过 ≠ 实机通过」。仿真层的 bug 已经被发现过（<code>PollAxis</code> 的分支互斥问题），说明「仿真器自己也要被验证」。因此计划里按「有残余风险」设计：并行干跑、分阶段切换、明确回退点——<b>而不是</b>「机制测试全绿就可以直接换」。</p>
+</div>
+
+<h4>明确不做的事（YAGNI）</h4>
+
+<table class="compact">
+<caption><b>表 7-2</b> 明确不做的项与理由</caption>
+<thead><tr><th style="width:200px">不做</th><th>理由</th></tr></thead>
+<tbody>
+<tr><td>升级到 .NET 8 / 跨平台</td><td>Cognex VisionPro v59.2 只支持 .NET Framework，无选项</td></tr>
+<tr><td>引入 DI 容器（Autofac 等）</td><td>1 人项目，构造器注入 + 一个组合根（<code>ScenarioRunner</code>）足够，容器只增加间接层</td></tr>
+<tr><td><code>async/await</code> 贯穿工站</td><td>引入真并发，破坏确定性与回放</td></tr>
+<tr><td>声明式流程 DSL</td><td>真实工艺分支复杂，DSL 会变成逃生舱满地的伪抽象</td></tr>
+<tr><td>工站内多线程</td><td>单线程确定性扫描已足够（14 站 × 50Hz），并发收益远小于调试成本</td></tr>
+<tr><td>重写 UI 框架</td><td>UI 与机制解耦后可延后；先冻结现有 UI 功能清单，机制稳定后再动</td></tr>
+<tr><td>替换 <code>yu.Infrastructure.dll</code></td><td>无源码，替换成本远大于收益；Core 层不引用它即可</td></tr>
+<tr><td>状态机代码生成器</td><td>15 个工站手写 enum + switch 的成本低于维护生成器</td></tr>
+</tbody>
+</table>
+
+</section>
+
+<!-- ══════════ 第 8 章 ══════════ -->
+<section id="ch8">
+<h2 class="ch"><span class="kicker">Chapter 08</span>附录</h2>
+
+<h3 id="s8-1"><span class="idx">8.1</span>类型索引</h3>
+
+<table class="compact">
+<caption><b>表 8-1</b> 全部公开类型与源文件对照（标 ★ 为脚本生成，不得手改）</caption>
+<thead><tr><th style="width:210px">类型</th><th style="width:120px">种类</th><th style="width:270px">源文件</th><th>一句话职责</th></tr></thead>
+<tbody>
+<tr><td><code>TickScheduler</code></td><td>sealed class</td><td><code>Scheduling/TickScheduler.cs</code></td><td>单 tick 原子执行序列与门控</td></tr>
+<tr><td><code>TickResult</code></td><td>readonly struct</td><td><code>Scheduling/TickResult.cs</code></td><td>一拍的结果快照</td></tr>
+<tr><td><code>IStation</code></td><td>interface</td><td><code>Stations/StationTypes.cs</code></td><td>工站契约</td></tr>
+<tr><td><code>LaneState</code></td><td>class</td><td><code>Stations/StationTypes.cs</code></td><td>单条流道的步骤/计时/重试</td></tr>
+<tr><td><code>StepTransition</code></td><td>readonly struct</td><td><code>Stations/StationTypes.cs</code></td><td>一次步骤跳转的记录</td></tr>
+<tr><td><code>StationContext</code></td><td>sealed class</td><td><code>Stations/StationContext.cs</code></td><td>工站的唯一能力入口</td></tr>
+<tr><td><code>StepStationBase</code></td><td>abstract class</td><td><code>Stations/StepStationBase.cs</code></td><td>步进原语与基类簿记</td></tr>
+<tr><td><code>StationRegistry</code> / <code>StationDescriptor</code></td><td>static class / sealed class</td><td><code>Stations/StationRegistry.cs</code></td><td>14 站的声明顺序（唯一权威）</td></tr>
+<tr><td><code>MachinePhaseMachine</code> / <code>MachineState</code></td><td>class / enum</td><td><code>Machine/MachineTypes.cs</code></td><td>整机相位与转换表</td></tr>
+<tr><td><code>ISafetyEvaluator</code> / <code>SafetyResult</code></td><td>interface / readonly struct</td><td><code>Machine/SafetyEvaluator.cs</code></td><td>每 tick 的急停与门检查</td></tr>
+<tr><td><code>AlarmCenter</code> / <code>AlarmRecord</code></td><td>class</td><td><code>Alarms/AlarmCenter.cs</code></td><td>报警汇聚与审计序列</td></tr>
+<tr><td><code>AlarmCode</code> / <code>AlarmCategory</code></td><td>readonly struct / enum</td><td><code>Alarms/AlarmTypes.cs</code></td><td>报警码值 + 类别</td></tr>
+<tr><td><code>AlarmCatalog</code></td><td>static class</td><td><code>Alarms/AlarmCatalog.cs</code></td><td>报警码唯一事实源</td></tr>
+<tr><td><code>LegacyAlarmCodes</code></td><td>static class</td><td><code>Alarms/LegacyAlarmCodes.cs</code></td><td>遗留报警号算术</td></tr>
+<tr><td><code>SafeOutputs</code></td><td>static class</td><td><code>Alarms/SafeOutputs.cs</code></td><td>安全输出清单与关断</td></tr>
+<tr><td><code>Workpiece</code></td><td>sealed class</td><td><code>Workpieces/Workpiece.cs</code></td><td>工件身份与累积判定</td></tr>
+<tr><td><code>WorkpieceTracker</code></td><td>sealed class</td><td><code>Workpieces/WorkpieceTracker.cs</code></td><td>位置表（唯一事实源）</td></tr>
+<tr><td><code>IIoBus</code></td><td>interface</td><td><code>Io/IIoBus.cs</code></td><td>IO 快照/缓冲/提交</td></tr>
+<tr><td><code>INPUT</code> ★</td><td>enum（180 项）</td><td><code>Io/INPUT.cs</code></td><td>输入点表</td></tr>
+<tr><td><code>OUTPUT</code> ★</td><td>enum（108 项）</td><td><code>Io/OUTPUT.cs</code></td><td>输出点表</td></tr>
+<tr><td><code>IMotionSystem</code> / <code>AxisFaultKind</code></td><td>interface / enum</td><td><code>Motion/IMotionSystem.cs</code></td><td>轴运动抽象</td></tr>
+<tr><td><code>AXIS</code> ★</td><td>enum</td><td><code>Motion/AXIS.cs</code></td><td>轴序号（当前 1 个成员）</td></tr>
+<tr><td><code>IVisionSystem</code> / <code>IVisionJob</code></td><td>interface</td><td><code>Vision/Vision.cs</code></td><td>视觉发起 + 轮询</td></tr>
+<tr><td><code>IDeviceChannel</code> / <code>IDeviceJob</code></td><td>interface</td><td><code>Devices/Devices.cs</code></td><td>设备命令通道</td></tr>
+<tr><td><code>IClock</code> / <code>SystemClock</code></td><td>interface / class</td><td><code>Clock/SystemClock.cs</code></td><td>唯一时间源</td></tr>
+<tr><td><code>LogLevel</code> / <code>LogEntry</code> / <code>ILogSink</code> / <code>NullLogSink</code></td><td>enum / class / interface</td><td><code>Logging/Logging.cs</code></td><td>结构化日志</td></tr>
+<tr><td><code>smname</code> / <code>ErrCode</code> / <code>TCPName</code> ★</td><td>enum</td><td><code>Alarms/LegacyEnums.cs</code></td><td>遗留枚举（报警号算术依赖）</td></tr>
+<tr><td><code>SimulatedIoBus</code> / <code>WiringMap</code></td><td>class</td><td><code>Simulation/SimulatedIoBus.cs</code></td><td>内存 IO + 接线映射</td></tr>
+<tr><td><code>VirtualClock</code></td><td>class</td><td><code>Simulation/VirtualClock.cs</code></td><td>可快进时钟</td></tr>
+<tr><td><code>SimulatedMotionSystem</code></td><td>class</td><td><code>Simulation/SimulatedMotionSystem.cs</code></td><td>轴运动模型 + 故障注入</td></tr>
+<tr><td><code>ScriptedVision</code> / <code>ScriptedDeviceChannel</code></td><td>class</td><td><code>Simulation/Scripted*.cs</code></td><td>脚本化应答</td></tr>
+<tr><td><code>ScenarioRunner</code> / <code>DummyStation</code></td><td>sealed class / class</td><td><code>Simulation/ScenarioRunner.cs</code> 等</td><td>组合根 / 假工站</td></tr>
+<tr><td><code>TickRecorder</code> / <code>TickRecord</code> / <code>ReplayPlayer</code></td><td>sealed class / class</td><td><code>Simulation/TickRecorder.cs</code> 等</td><td>逐 tick 录制与比对</td></tr>
+</tbody>
+</table>
+
+<h3 id="s8-2"><span class="idx">8.2</span>测试与契约映射</h3>
+
+<p>239 个用例分布在 18 个文件。下表给出「想验证某条契约时该跑哪个文件」，避免每次全量跑。</p>
+
+<table class="compact">
+<caption><b>表 8-2</b> 测试文件与被覆盖的关注点</caption>
+<thead><tr><th style="width:280px">测试文件</th><th style="width:60px">用例</th><th>覆盖的关注点 / 契约</th></tr></thead>
+<tbody>
+<tr><td><code>ReplayTests.cs</code></td><td class="num">27</td><td>录制 JSON 读写、旧格式容错（B19）、<code>Matches</code> 比对、截断末行</td></tr>
+<tr><td><code>HardwareTests.cs</code></td><td class="num">27</td><td>时钟前进/回退拒绝、轴运动模型、视觉与设备通道的超时优先级</td></tr>
+<tr><td><code>WorkpieceTrackerTests.cs</code></td><td class="num">21</td><td>位置表四检查、<code>Active</code> 排序、<code>Clear</code> 语义（B13 / B18）</td></tr>
+<tr><td><code>SafetyTests.cs</code></td><td class="num">20</td><td>急停不可软复位（B6）、四门检查（B5）、安全输出关断（B7）</td></tr>
+<tr><td><code>DataIntegrityTests.cs</code></td><td class="num">20</td><td>点表数量与内容、报警码算术（B10）、工站注册表完整性</td></tr>
+<tr><td><code>StationContractTests.cs</code></td><td class="num">16</td><td><code>IStation</code> 五方法调用时机、<code>HomeReset</code> 清理顺序（B16）</td></tr>
+<tr><td><code>MachinePhaseMachineTests.cs</code></td><td class="num">14</td><td>17 条合法边、非法转换拒绝、<code>EmergencyReleased</code> 守卫（B3 / B6）</td></tr>
+<tr><td><code>SchedulerTests.cs</code></td><td class="num">12</td><td>tick 原子序列、门控、卡步检测、构造校验</td></tr>
+<tr><td><code>WorkpieceTests.cs</code></td><td class="num">10</td><td>判定不可逆、<code>NgReason</code> 只记首次、<code>ScrapReason</code></td></tr>
+<tr><td><code>StationWorkpieceTests.cs</code></td><td class="num">10</td><td><code>StationContext</code> 五个工件 API、未接线抛异常</td></tr>
+<tr><td><code>StepTransitionTests.cs</code></td><td class="num">9</td><td>跳转历史环形缓冲、同号跳转只重置计时</td></tr>
+<tr><td><code>PipelineTests.cs</code></td><td class="num">9</td><td>跨站移交、背压、迟到结果（B11 / B12 / B14）</td></tr>
+<tr><td><code>StepStationJobQueueTests.cs</code></td><td class="num">8</td><td>在检队列顺序（B15）、<code>HomeReset</code> / <code>OnFault</code> 对队列的处理</td></tr>
+<tr><td><code>EndToEndTests.cs</code></td><td class="num">8</td><td>全相位循环、急停、两次运行一致、暂停恢复（B1 / B4）</td></tr>
+<tr><td><code>AlarmTests.cs</code></td><td class="num">8</td><td>报警中心汇聚、现场快照、遗留号换算</td></tr>
+<tr><td><code>SchedulerWorkpieceWiringTests.cs</code></td><td class="num">4</td><td>调度器与工件追踪器的接线、流道数登记</td></tr>
+<tr><td><code>ArchitectureTests.cs</code></td><td class="num">3</td><td>依赖方向三条（B20）</td></tr>
+<tr><td colspan="2"><b>合计</b></td><td><b>239 例，实测全部通过（118 ms）</b></td></tr>
+</tbody>
+</table>
+
+<hr class="sep"/>
+
+<h4>文档使用说明</h4>
+
+<dl>
+<dt>这份文档的定位</dt>
+<dd>它是「当前实现在跑什么」的说明书，不是「当初计划做什么」的设计稿。两者冲突时以代码与测试为准，差异见 §6.3。</dd>
+<dt>图表怎么读</dt>
+<dd>类图只画有实际引用关系的边；时序图对应确定的源码段；状态图画的是<b>全部</b>合法转换（含刻意缺失的边，在图注中说明原因）。</dd>
+<dt>改了代码之后</dt>
+<dd>若改动触及 B1–B20 中的任何一条，必须同步更新 <code>docs/superpowers/</code> 下的 spec 与实施台账；本文档是其派生物，不是事实源。</dd>
+</dl>
+
+</section>

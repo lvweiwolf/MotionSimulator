@@ -1,0 +1,605 @@
+<!-- ══════════ 第 4 章 ══════════ -->
+<section id="ch4">
+<h2 class="ch"><span class="kicker">Chapter 04</span>动态行为：时序图</h2>
+
+<p class="lead">本章按「一拍之内」与「跨拍流程」两个层次展开。每张时序图都对应源码里的一段确定代码，图下方的注释指出该段代码承担的不变式。若某张图与代码不符，以代码为准——请提 issue。</p>
+
+<h3 id="s4-1"><span class="idx">4.1</span>单 tick 主循环</h3>
+
+<p>这是整个系统最重要的一张图。<code>TickScheduler.Tick()</code> 的 20 行代码承担了「原子性」与「执行门控」两个不变式，两者经常被混淆：前者说「一拍内部看到的世界是一致的」，后者说「哪些相位允许推进工站」。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d4-1"></div>
+  <figcaption><b>图 4-1</b> 单 tick 的完整执行序列（<code>TickScheduler.Tick</code>）。注意三个分支点：① 安全评估可能已把相位改成 <code>EStopped</code>；② 有活动报警时走 <code>FaultAll</code> 而非推站；③ 只有 <code>Homing</code>/<code>Running</code> 才推工站。<code>Commit</code> 与 <code>clock.Advance</code> 在所有分支上都会执行。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-1">
+sequenceDiagram
+    autonumber
+    participant S as TickScheduler
+    participant IO as IIoBus
+    participant SF as Safety
+    participant M as 整机状态机
+    participant ST as IStation[]
+    participant HW as 硬件 Poll
+
+    Note over S: tick = _tick；now = _clock.Now（全 tick 恒定）
+    S->>IO: BeginSnapshot
+    Note right of IO: 锁存输入镜像
+    S->>SF: Evaluate()
+    Note right of SF: 急停 → ForceEmergencyStop + 关安全输出<br/>安全门 → Paused / Idle
+    SF-->>S: SafetyResult
+
+    alt 相位 == EStopped
+        S->>IO: Commit
+    else 有活动报警且未 Faulted
+        S->>M: TryTransition(Faulted)
+        Note right of M: 转换表可能拒绝：<br/>失败只记 Error，不伪造转换
+        S->>ST: OnFault × 全部
+    else 相位 == Homing 或 Running
+        loop 每个工站
+            S->>ST: Tick(ctx)
+            Note right of ST: 新建 ctx；禁止阻塞
+            opt 该站报警
+                S->>M: TryTransition(Faulted)
+                S->>ST: OnFault × 全部
+                Note right of S: break：后续站本拍不再推进
+            end
+        end
+        Note over S: tickedAll = 未故障 且 全部跑完
+        S->>HW: Poll × motion / vision / device
+        S->>IO: Commit
+        opt tickedAll
+            S->>S: AccumulateStuck
+            Note right of S: 卡步计数只在全部跑完时累积
+        end
+    end
+
+    S->>S: _clock.Advance(tickMs)；_tick++
+    S-->>S: TickResult(tick, now, state, executed, faulted)
+</script>
+
+<h4>三个不变式</h4>
+
+<table>
+<caption><b>表 4-1</b> 单 tick 承载的不变式及其失败后果</caption>
+<thead><tr><th style="width:150px">不变式</th><th style="width:200px">实现位置</th><th>若被破坏</th></tr></thead>
+<tbody>
+<tr><td><b>时间恒定</b><br/>一拍内 <code>Now</code> 不变</td><td><code>var now = _clock.Now;</code> 在方法开头采样一次，之后全部传 <code>now</code></td><td>同一拍内不同工站看到不同时间，回放无法复现；<code>StepElapsed</code> 在长 tick 中会误判</td></tr>
+<tr><td><b>输入一致</b><br/>一拍内所有 <code>Read</code> 同一份镜像</td><td><code>BeginSnapshot</code> 在推站之前，<code>Commit</code> 在所有写之后</td><td>上游写输出、下游同拍读到，产生真实硬件上不可能发生的时序；工站执行顺序变成语义的一部分</td></tr>
+<tr><td><b>门控唯一</b><br/>只有 <code>Homing</code>/<code>Running</code> 推站</td><td><code>if (_machine.Current == Homing || Running)</code></td><td>暂停与故障形同虚设：门一开料照样流，屏幕却显示「已暂停」</td></tr>
+</tbody>
+</table>
+
+<h4><code>FaultAll</code> 的克制</h4>
+
+<div class="sig">void FaultAll(TimeSpan now, long tick)
+{
+    <span class="cm">// 中间态（Idle/Homing/Ready）转 Faulted 不在状态机转换表内，这里不伪造转换，也不放宽转换表：</span>
+    <span class="cm">// 转不进去就记一条 Error 日志，工站照样停跑、OnFault 照样调，FaultedMidTick 置 true 交上层决定。</span>
+    if (_machine.Current != MachineState.Faulted) {
+        string reason;
+        if (!_machine.TryTransition(MachineState.Faulted, out reason)) {
+            _log.Write(new LogEntry { At = now, Level = LogLevel.Error, Station = null,
+                Message = "报警时整机无法转入 Faulted，已停站待上层处理：" + reason });
+        }
+    }
+    for (int i = 0; i &lt; _stations.Length; i++)
+        _stations[i].OnFault(NewContext(_stations[i], now, tick));
+}</div>
+
+<p>这段代码体现了一个重要的设计取舍：<b>转换表是权威，运行期不为「方便」而扩表</b>。当报警在 <code>Idle</code> 阶段发生（例如某站的初始化就报错），<code>Idle → Faulted</code> 不在转换表内。此时系统不伪造一条转换，而是：停站（下一拍本来也不推）、调 <code>OnFault</code>（让工站有机会收尾）、记 Error 日志、把 <code>FaultedMidTick</code> 置 true 交给上层。<code>TickResult.FaultedMidTick</code> 这个名字正是为此而取——「拍中途发生故障」而非「已进入 Faulted 相位」。</p>
+
+<h4>卡步检测为什么只在 <code>tickedAll</code> 时累积</h4>
+
+<div class="sig">if (tickedAll)
+    AccumulateStuck(now, tick);
+
+<span class="cm">// tickedAll = !faulted &amp;&amp; executed == _stations.Length</span></div>
+
+<p>急停、报警停机、门控未通过与中途故障的 tick 一律冻结计数。否则一次十秒停机之后，工站的步骤号当然没变，重启瞬间会立刻喷出一批假的「卡在 step X」。判据必须是「所有站都跑完」而非 <code>executed &gt; 0</code>——后者会把中途报警那一拍也算进来。</p>
+
+<p>去重键是 <code>(StationId, lane, step)</code> 这个三元组，<b>不是消息文本</b>：消息里带动态计数（「已 503 tick」），拿它当键等于完全不去重。</p>
+
+<h3 id="s4-2"><span class="idx">4.2</span>回原流程</h3>
+
+<p>回原是最容易出错的流程，因为它跨「调度器推站」与「上层判完成」两个层次。关键事实：<b>调度器本身不判断回原是否完成</b>，它只看相位是不是 <code>Homing</code> 就照常推站。完成判定在 <code>ScenarioRunner.Step()</code> 里。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d4-2"></div>
+  <figcaption><b>图 4-2</b> 回原流程（<code>ScenarioRunner.Home</code>）。三个「清」的位置是这条流程的全部难点：① 转 <code>Homing</code> 之后、推站之前清一次位置表；② 循环结束（或超时）后再清一次；③ <code>DiscardPendingJobs</code> 在循环之后，因为回原 tick 期间工站可能登记新作业。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-2">
+sequenceDiagram
+    autonumber
+    participant U as 调用方
+    participant R as ScenarioRunner
+    participant M as MachinePhaseMachine
+    participant ST as IStation[]
+    participant WP as WorkpieceTracker
+    participant S as TickScheduler
+
+    U->>R: Home(maxTicks = 500)
+    activate R
+    R->>M: TryTransition(Homing, out reason)
+    alt 不允许（如 Running / Faulted / EStopped）
+        M-->>R: false + reason
+        R-->>U: 抛 InvalidOperationException("当前状态无法回原：" + reason)
+    end
+
+    loop 每个工站
+        R->>ST: HomeReset(ctx)
+        Note right of ST: 步骤归 0、清等待计时<br/>清跳转历史、SetHomeDone(false)<br/>钩子先看到回原前的在检作业，之后清队列
+        R->>WP: （登记流道数已在 Build 时完成）
+    end
+    R->>WP: Clear()
+    Note right of WP: 第一次清表：回原即在制信息作废
+
+    loop i < maxTicks 且 相位 == Homing
+        R->>R: Step()
+        R->>S: Recorder.Capture(scheduler, io, alarms, n)
+        S->>ST: Tick(ctx) × 全部工站
+        Note right of ST: Homing 相位下工站照常被推<br/>回原 tick 里可能上件
+        S-->>R: TickResult
+        R->>M: 若全部 IsHomeDone → TryTransition(Ready)
+        Note right of M: 完成判定不在调度器内<br/>也不在工站内
+    end
+
+    Note over R: 下面是「回原收尾」，超时路径同样走到
+
+    loop 每个工站
+        R->>ST: DiscardPendingJobs()（仅 StepStationBase）
+        Note right of ST: 回原 tick 期间登记的新作业<br/>不触发任何回调
+    end
+    R->>WP: Clear()
+    Note right of WP: 第二次清表：盖掉 Homing 期间写回的上件
+
+    alt 相位 != Ready
+        R-->>U: 抛 InvalidOperationException("回原未在 N tick 内完成，当前状态 X")
+    else 相位 == Ready
+        R-->>U: 正常返回
+    end
+    deactivate R
+</script>
+
+<h4>「全部工站回原完成」的判定为什么必须在上层</h4>
+
+<p>调度器的职责是「按相位推进」，不是「解释工艺」。如果让调度器判断 <code>IsHomeDone</code> 并自动转 <code>Ready</code>，那么：</p>
+
+<ul>
+<li>调度器就要认识「回原」这个具体流程，而它本该只认识相位；</li>
+<li>空工站集合会让判定空真（<code>AllHomeDone</code> 对空数组返回 true），整机第一拍就以「全部已回原」的假象进入 <code>Ready</code>。这正是 <code>Build</code> 拒绝空工站集合的原因。</li>
+</ul>
+
+<div class="note ok">
+<span class="t">B4 的语义在此实现</span>
+<p>「全部工站回原完成才允许运行」在遗留里是判 <code>RunStep &gt;= 100</code>（<code>AutoRun.cs:816-834</code>）。新设计改为显式 <code>IsHomeDone</code> 标志，但<b>判定时机必须一致</b>——都在「回原 tick 循环结束、转 <code>Ready</code> 之前」。<code>EndToEndTests.Home_DoesNotBecomeReady_UntilEveryStationDone</code> 用一个 50-tick 才完成的慢站钉住了这一点：20 拍后断言 <code>NotEqual(Ready)</code>，60 拍后才断言 <code>Ready</code>。</p>
+</div>
+
+<h3 id="s4-3"><span class="idx">4.3</span>启动 / 暂停 / 恢复</h3>
+
+<p>这三个动作都是「改相位 + 通知工站」，差别只在于通知哪个钩子、以及是否需要立即提交输出。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d4-3"></div>
+  <figcaption><b>图 4-3</b> 启动、暂停、恢复的时序。三者的共同点是「先改相位、再通知」；不同点是 <code>Pause</code> 额外关断安全输出<b>并自行提交</b>（因为它不在 tick 内）。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-3">
+sequenceDiagram
+    autonumber
+    participant U as 调用方
+    participant R as ScenarioRunner
+    participant M as MachinePhaseMachine
+    participant ST as IStation[]
+    participant SO as SafeOutputs
+    participant IO as IIoBus
+    participant S as TickScheduler
+
+    rect rgb(232,239,248)
+    Note over U,S: 启动：Ready → Running
+    U->>R: Start()
+    R->>M: TryTransition(Running, out reason)
+    alt 失败（如 Idle / Paused / Faulted）
+        R-->>U: 抛 InvalidOperationException
+    end
+    loop 每个工站
+        R->>ST: OnResume(ctx)
+        Note right of ST: 恢复后重新下发输出的钩子<br/>等待计时无需重设（_stationTicks 在暂停期间冻结）
+    end
+    U->>R: Step() × N
+    R->>S: Tick()
+    Note right of S: Running 相位 → 推站
+    end
+
+    rect rgb(253,244,227)
+    Note over U,S: 暂停：Running → Paused
+    U->>R: Pause()
+    R->>M: TryTransition(Paused, out reason)
+    R->>SO: TurnOffAll(Io)
+    Note right of SO: 只写缓冲，不提交
+    R->>IO: Commit()
+    Note right of IO: tick 之外调用，必须自行提交<br/>否则灯实际没灭
+    end
+
+    rect rgb(233,245,238)
+    Note over U,S: 恢复：Paused → Running，从当前步继续
+    U->>R: Resume()
+    R->>M: TryTransition(Running, out reason)
+    loop 每个工站
+        R->>ST: OnResume(ctx)
+    end
+    U->>R: Step()
+    Note right of S: Step 推进时 Lanes[i].Step 保持暂停前的值<br/>B1：不重头开始
+    end
+</script>
+
+<div class="note ok">
+<span class="t">B1 的实现是「没有代码」</span>
+<p>「暂停后恢复从当前步继续，不重头开始」——实现方式是<b>不做任何重置</b>。<code>Pause</code> 不改 <code>LaneState.Step</code>，<code>Resume</code> 只调 <code>OnResume</code> 钩子。这一点比「恢复时把步骤恢复回去」更可靠：后者需要保存与还原快照，一旦漏存一个字段就出错。<code>EndToEndTests.PauseResume_ContinuesFromCurrentStep</code> 断言恢复后每个流道的 <code>Step</code> 都 <code>&gt;=</code> 暂停前的值。</p>
+</div>
+
+<h4>暂停期间为什么等待计时天然正确（B2）</h4>
+
+<p>B2 要求「恢复时 <code>Wait()</code> 计时基准重设」。在当前实现里，这条语义的达成方式是<b>结构性的</b>：</p>
+
+<ul>
+<li>暂停期间调度器不推工站（门控），<code>StepStationBase.Tick</code> 不被调用，<code>_stationTicks</code> 不增加；</li>
+<li><code>StepElapsed</code> 与 <code>WaitUntil</code> 都只用 <code>_stationTicks</code> 做差；</li>
+<li>因此暂停了多久都不影响等待时长——恢复后等待「接着」计，而不是「从暂停点重新计满」。</li>
+</ul>
+
+<div class="note">
+<span class="t">一处曾经被记为缺陷、后裁定为「注释错、实现对」的地方</span>
+<p>实施台账曾把 B2 记为「<code>Wait()</code> 计时基准未重设」。复核后的结论是：既有的实现对暂停语义是对的（暂停不该算进等待），错的是设计稿里那句「恢复时基准重设」的注释——它描述的是遗留的墙钟写法。<code>implementation-log</code> 2026-12-06 条已关闭该项。这条记录值得保留，因为它说明一件事：<b>注释与实现冲突时，要以行为契约（B1–B10）为准判断谁对</b>，而不是默认注释是需求。</p>
+</div>
+
+<h3 id="s4-4"><span class="idx">4.4</span>报警停机</h3>
+
+<p>报警有两条进入路径：<b>工站内部发起</b>（<code>ctx.RaiseAlarm</code>）与<b>外部通道发起</b>（界面、外部设备、操作员置位，直接调 <code>Alarms.Raise</code>）。两条路径最终都表现为「<code>AlarmCenter.HasActive == true</code>」，调度器下一拍检测到就停机。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d4-4"></div>
+  <figcaption><b>图 4-4</b> 报警停机时序。注意「同一拍内」与「下一拍」的分界：工站 A 在某拍中途报警后，调度器<b>立即</b>在该拍就 <code>break</code> 并 <code>FaultAll</code>；而外部通道发起的报警要等下一拍开头才被发现。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-4">
+sequenceDiagram
+    autonumber
+    participant ST as 工站 OnTick
+    participant CTX as StationContext
+    participant AC as AlarmCenter
+    participant S as TickScheduler
+    participant M as 整机状态机
+    participant ALL as 全部工站
+
+    rect rgb(251,235,235)
+    Note over ST,ALL: 路径一：工站内部发起（同一拍内停机）
+    ST->>CTX: RaiseAlarm(code, msg, lane, step, axis)
+    CTX->>CTX: SnapshotAxes + SnapshotInputs
+    Note right of CTX: 报警记录是一份现场快照
+    CTX->>AC: Raise(record)
+    AC->>AC: 入账 → HasActive=true → 广播 Raised
+    ST-->>S: Tick 返回
+    S->>M: TryTransition(Faulted)
+    S->>ALL: OnFault × 全部
+    Note right of ALL: 停轴、关输出<br/>不清在检队列、不清位置表
+    S->>S: break：本拍后续站不再推进
+    end
+
+    rect rgb(246,247,249)
+    Note over ST,ALL: 路径二：外部通道发起（下一拍发现）
+    AC->>AC: Raise（tick 之外）
+    Note right of AC: 界面 / 外部设备 / 操作员
+    S->>AC: 下一拍开头读 HasActive
+    S->>M: TryTransition(Faulted)
+    S->>ALL: OnFault
+    Note right of S: 该拍 executed = 0<br/>tickedAll = false → 卡步计数不累积
+    end
+
+    rect rgb(253,244,227)
+    Note over ST,ALL: 复位：Faulted → Idle，必须重新回原
+    M->>M: TryTransition(Idle)
+    Note right of M: 只能去 Idle 或 EStopped，不能直接 Running
+    end
+</script>
+
+<div class="note bad">
+<span class="t">报警必须在下一拍被发现的代价</span>
+<p>外部通道发起的报警要等到下一拍才停机，意味着最多一个 tick 周期的延迟（默认 20ms）。这个延迟是<b>可接受且必要的</b>：若让 <code>AlarmCenter.Raise</code> 直接调调度器停机，报警中心就反向依赖了调度器，且可能在工站 <code>Tick</code> 执行中途改变相位——破坏「一拍原子」。20ms 的延迟远小于任何机械动作的响应时间。</p>
+</div>
+
+<h4>报警时不清位置表（B17）</h4>
+
+<p><code>StepStationBase.OnFault</code> 有一行明确的注释：「报警不清在检作业队列：报警只暂停推进，恢复后结果仍要按发起顺序回收。」位置表同理——报警时工件仍在物理位置上，清表等于谎报「机器空了」。B17 因此没有可改坏的现存代码（它是一条「什么都不做」的契约），只有用例。这一点在 <code>implementation-log</code> 中有明确记录。</p>
+
+<h3 id="s4-5"><span class="idx">4.5</span>急停与释放</h3>
+
+<p>急停是唯一能在<b>一拍之内、安全评估阶段</b>直接改写整机状态的路径。它不由工站或调度器发起，而由 <code>SafetyEvaluator</code> 在 <code>Evaluate()</code> 里完成。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d4-5"></div>
+  <figcaption><b>图 4-5</b> 急停按下与释放的完整时序。关键点：① 急停输入是<b>常闭</b>——断开（false）才代表按下；② <code>EmergencyReleased</code> 由 <code>Evaluate</code> 每拍写，不在 <code>ForceEmergencyStop</code> 里写；③ 释放后不自动恢复，只能到 <code>Idle</code> 且必须重新回原。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-5">
+sequenceDiagram
+    autonumber
+    participant IO as IIoBus 急停点
+    participant SF as Safety
+    participant M as 整机状态机
+    participant MO as 运动系统
+    participant SO as 安全输出
+    participant U as 操作员
+
+    rect rgb(251,235,235)
+    Note over IO,U: 按下：常闭断开 → Read 返回 false
+    U->>IO: 急停断开
+    SF->>IO: Read(INPUT.急停) → false
+    SF->>M: EmergencyReleased = false
+    Note right of M: 必须在此清：ForceEmergencyStop<br/>对已 EStopped 直接 return、不碰标志
+    SF->>M: ForceEmergencyStop()
+    Note right of M: Current = EStopped，不查转换表
+    SF->>MO: EmergencyStop()
+    Note right of MO: 清空轴运动状态，位置保持
+    SF->>SO: TurnOffAll(io)
+    Note right of SO: 只写缓冲，本 tick 末尾由调度器 Commit
+    SF->>SF: 仅首次记 Error「急停断开」
+    end
+
+    rect rgb(246,247,249)
+    Note over IO,U: 保持按下：每拍重复评估
+    SF->>M: EmergencyReleased = false
+    Note right of SF: 已 EStopped，不重复广播 Transitioned
+    end
+
+    rect rgb(233,245,238)
+    Note over IO,U: 释放：常闭闭合 → Read 返回 true
+    U->>IO: 急停松开
+    SF->>IO: Read(INPUT.急停) → true
+    SF->>M: EmergencyReleased = true
+    Note right of M: 只解锁「能离开 EStopped」
+    SF->>SF: 记 Info「急停解除」
+    end
+
+    rect rgb(253,244,227)
+    Note over IO,U: 人工复位：必须重新回原
+    U->>M: TryTransition(Idle)
+    Note right of M: EStopped → Idle 是唯一出口<br/>且要求 EmergencyReleased == true
+    U->>M: Home()
+    Note right of M: 不得直接 Running（B6）
+    end
+</script>
+
+<div class="note bad">
+<span class="t">为什么 <code>EmergencyReleased</code> 必须在 <code>Evaluate</code> 里清，而不只在 <code>ForceEmergencyStop</code> 里清</span>
+<p><code>ForceEmergencyStop</code> 对已是 <code>EStopped</code> 的状态直接 <code>return</code>。若清零只写在那里，那么「按下 → 松开 → 再按下」的<b>第二次及以后</b>急停中，<code>EmergencyReleased</code> 会停留在第一次松开时置的 <code>true</code>——操作员可以在急停仍被按住时离开 <code>EStopped</code>。<code>Evaluate</code> 每 tick 都跑，写在这里才盖得住所有后续急停。这条是 B6「急停不可软件复位」的实现核心。</p>
+</div>
+
+<h4>三层防护的层次</h4>
+
+<table class="compact">
+<caption><b>表 4-2</b> 急停的三层防护与各自失效后果</caption>
+<thead><tr><th style="width:150px">层次</th><th style="width:190px">机制</th><th>若缺失</th></tr></thead>
+<tbody>
+<tr><td>状态层</td><td><code>ForceEmergencyStop</code> 无视转换表直接置 <code>EStopped</code></td><td>若走 <code>TryTransition</code>，<code>Idle → EStopped</code> 不在表内，急停会被拒绝</td></tr>
+<tr><td>运动层</td><td><code>IMotionSystem.EmergencyStop()</code> 清空所有轴运动状态</td><td>轴继续执行此前下发的 <code>MoveAbsolute</code>，急停只停了软件状态</td></tr>
+<tr><td>输出层</td><td><code>SafeOutputs.TurnOffAll</code> 关断已确认的安全输出</td><td>气缸保持带电、皮带继续转，人工清理有夹伤风险（R10）</td></tr>
+</tbody>
+</table>
+
+<h3 id="s4-6"><span class="idx">4.6</span>安全门打开</h3>
+
+<p>安全门的行为按当前相位分三种，且<b>都不产生报警</b>——这是 B5 的要求，也是 R11 修复后的现场行为变化。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d4-6"></div>
+  <figcaption><b>图 4-6</b> 安全门打开时的三种分支（<code>SafetyEvaluator.OnDoorOpen</code>）。四扇门（前/后/左/右）逐一检查，<b>第一扇打开的门</b>决定日志里的门名。三条分支都不写 <code>AlarmCenter</code>。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-6">
+stateDiagram-v2
+    direction TB
+    [*] --> 检查四门
+    检查四门 --> 运行中: Running 且某门 false
+    检查四门 --> 回原中: Homing 且某门 false
+    检查四门 --> 无影响: 其他相位 或 四门皆 true
+
+    运行中 --> Paused: TryTransition(Paused)
+    note right of 运行中
+        B5：不报警、不进 AlarmCenter
+        只写 Warn 日志「X打开，运行暂停」
+    end note
+
+    回原中 --> Idle: TryTransition(Idle)
+    note right of 回原中
+        回原没有可续跑的中间态
+        转换表里没有 Homing → Paused
+        「恢复」只能是重头 HomeReset
+    end note
+
+    无影响 --> [*]
+    Paused --> [*]: 人工关门后 Resume（从当前步继续）
+    Idle --> [*]: 需重新 Home
+
+    note left of 无影响
+        Ready / Faulted / EStopped 下开门
+        不产生状态变化，只在急停时另有处理
+    end note
+</script>
+
+<div class="note warn">
+<span class="t">R11：四扇门在遗留里从未被检查过</span>
+<p>遗留 <code>MainForm.SafeSenser()</code> 写作 <code>return Consts.UseSafeDoor || (前 &amp;&amp; 后 &amp;&amp; 右 &amp;&amp; 左)</code>，而 <code>Consts.UseSafeDoor</code> 是 <code>public static readonly bool UseSafeDoor = true;</code>。短路后<b>整句恒为 true</b>，四扇门一扇都没查过。新系统恢复检查，等于现场行为变严：调试开盖观察会被停机。</p>
+<p><b>这不是回归，是修复</b>，但必须先告知操作员——否则第一次上机会被当成「新软件有 bug」。<code>SafetyEvaluator</code> 源码里保留了这段说明（<code>Doors</code> 数组上方），确保后来者不会把它「优化」回短路写法。</p>
+</div>
+
+<h3 id="s4-7"><span class="idx">4.7</span>跨站移交与在检作业</h3>
+
+<p>这张图解释了「上游先放行、结论后补」为什么能成立，以及「下游堵塞时料不出站」如何形成天然背压。它是整个跨站流水设计的核心机制。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d4-7"></div>
+  <figcaption><b>图 4-7</b> 跨站移交与迟到结论的时序。上游站在 <code>StartTest</code> 步发起视觉请求后<b>立即</b> <code>Goto(TryRelease)</code>，不等算法；在 <code>TryRelease</code> 步每拍顺手 <code>DrainCompletedJobs</code> 并尝试移交。下游占用时料留在工位，下一拍再试。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-7">
+sequenceDiagram
+    autonumber
+    participant UP as 上游站
+    participant CTX as StationContext
+    participant VS as 视觉系统
+    participant Q as 在检队列
+    participant WP as Workpiece
+    participant TR as 位置表
+    participant DN as 下游站
+
+    rect rgb(232,239,248)
+    Note over UP,DN: 发起：不等结果，直接进入放行步
+    UP->>CTX: Workpiece(lane)
+    CTX->>TR: TryGet(本站, lane)
+    TR-->>UP: wp（或 null）
+    UP->>CTX: StartVision("LCD测试", "R01")
+    CTX->>VS: Start
+    VS-->>UP: job（未完成）
+    UP->>Q: TrackJob(lane, wp, 判据, 回调)
+    Note right of Q: 基类不关心是视觉、设备还是轴
+    UP->>UP: Goto(TryRelease)
+    Note right of UP: StartTest 只在有料时进入一次
+    end
+
+    rect rgb(253,244,227)
+    Note over UP,DN: 放行：每拍顺手回收
+    loop 每拍（停在 TryRelease）
+        UP->>Q: DrainCompletedJobs
+        alt 队头未完成
+            Q-->>UP: 0
+            Note right of Q: 慢算法连续几拍取不到结果<br/>但不阻塞放行
+        else 队头已完成
+            Q->>WP: RecordTest + Judge
+            Note right of WP: 回调拿到「当前」ctx<br/>结果写入共享实例
+        end
+        UP->>CTX: TryTransfer(lane, 下游, lane)
+        CTX->>TR: TryGet(下游, lane) 判占用
+        alt 目标已占用
+            TR-->>UP: false
+            Note right of UP: 料留工位，下拍再试<br/>不重试不报警 → 天然背压
+        else 目标空
+            CTX->>TR: TryRemove 本站 → TryPlace 下游
+            TR-->>UP: true
+            UP->>UP: Goto(StartTest)
+        end
+    end
+    end
+
+    rect rgb(233,245,238)
+    Note over UP,DN: 迟到结论：移交之后才回来
+    VS->>Q: Poll 推进 → 已完成
+    DN->>CTX: Workpiece(lane)
+    CTX->>TR: TryGet(下游, lane) → 同一引用
+    TR-->>DN: wp（State 已更新）
+    Note right of WP: 上游持有的 wp 与下游读到的<br/>是同一实例（B11 / B12）
+    end
+</script>
+
+<h4>为什么「发起即放行」能成立</h4>
+
+<p>关键在 <code>Workpiece</code> 是<b>共享引用</b>。上游把 <code>wp</code> 移交给下游时只移动引用，工件本身的内容（<code>State</code>、<code>Tests</code>、<code>Code</code>）原样带过去。因此：</p>
+
+<ol>
+<li>上游在 <code>StartTest</code> 发起检测后立刻 <code>Goto(TryRelease)</code>，料不必等算法；</li>
+<li>料可能在下游才拿到结果，但结果写的是同一个 <code>wp</code> 实例；</li>
+<li>下游（乃至任何持有者）读到的 <code>State</code> 是已更新的——这就是 B12「迟到结果可见」。</li>
+</ol>
+
+<div class="note">
+<span class="t">不会被重复发起的论证</span>
+<p><code>StartTest</code> 只在「工位有料」时进入一次，发起后立刻 <code>Goto</code> 离开；堵塞期间停在 <code>TryRelease</code>，那里不发起任何作业。若下游长期堵塞，<code>DrainCompletedJobs</code> 会把结果收完，但料仍停在工位——不会退回 <code>StartTest</code>，因为 <code>TryRelease</code> 只有两条出路：移交成功（→ <code>StartTest</code>）或继续等。</p>
+</div>
+
+<h4>报警为什么不清在检队列</h4>
+
+<p>报警只暂停推进，硬件上的作业可能仍在执行。<code>OnFault</code> 因此<b>不清</b> <code>_jobs</code>：恢复后结果仍要按发起顺序回收。只有回原（<code>HomeReset</code>）才清——回原是整机复位，在检信息一律作废。</p>
+
+<table class="compact">
+<caption><b>表 4-3</b> 四类事件对位置表与在检队列的影响</caption>
+<thead><tr><th style="width:130px">事件</th><th style="width:150px">位置表 <code>_slots</code></th><th style="width:170px">在检队列 <code>_jobs</code></th><th>理由</th></tr></thead>
+<tbody>
+<tr><td>暂停 / 恢复</td><td>不变</td><td>不变</td><td>料还在原位，作业还在跑</td></tr>
+<tr><td>报警 <code>OnFault</code></td><td><b>不变</b>（B17）</td><td><b>不清</b></td><td>只是暂停推进；清表等于谎报「机器空了」</td></tr>
+<tr><td>回原 <code>HomeReset</code></td><td>清空（<code>ScenarioRunner</code> 清两次）</td><td>清空（钩子之后）</td><td>整机复位，在制信息作废</td></tr>
+<tr><td>停机后重启</td><td>不变</td><td>不变</td><td>从当前步继续（B1）</td></tr>
+</tbody>
+</table>
+
+<h3 id="s4-8"><span class="idx">4.8</span>录制与回放</h3>
+
+<figure>
+  <div class="mmd-host" data-src="d4-8"></div>
+  <figcaption><b>图 4-8</b> 一次 <code>Step()</code> 内的录制时序。注意 <code>Scheduler.Tick()</code> 只在 <code>Recorder.Capture</code> 内部发生<b>一次</b>；调用方不得在此之前自行 tick。<code>alarmCountBeforeTick</code> 由 <code>ScenarioRunner</code> 维护，保证每拍只记「新增」报警。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d4-8">
+sequenceDiagram
+    autonumber
+    participant U as 调用方
+    participant R as ScenarioRunner
+    participant TR as TickRecorder
+    participant S as TickScheduler
+    participant IO as IIoBus
+    participant AC as AlarmCenter
+    participant WP as WorkpieceTracker
+
+    U->>R: Step()
+    activate R
+    R->>R: 若 _recordedAlarmCount > Alarms.Records.Count → 归零
+    Note right of R: 报警中心被 Clear 过，基准要重置
+
+    R->>TR: Capture(scheduler, io, alarms, _recordedAlarmCount)
+    activate TR
+    TR->>S: Tick()
+    Note right of TR: 只在方法内部 tick 一次<br/>调用方此前不得自行 tick
+    S-->>TR: TickResult
+
+    TR->>S: 读 Stations
+    loop 每个工站 × 每条流道
+        TR->>S: station.Lanes[lane].Step
+        TR->>WP: TryGet(station.Id, lane) → wp.Id 或 ""
+    end
+    Note right of TR: Steps 与 Workpieces 同序展平<br/>按工站添加顺序 × 流道号升序
+
+    TR->>IO: Read(INPUT) × 180
+    TR->>IO: ReadOutput(OUTPUT) × 108
+    Note right of TR: 完整 IO 镜像，读发生在 tick 之后
+
+    TR->>AC: Records[_recordedAlarmCount..]
+    Note right of TR: 只取本拍新增<br/>取全量会让一条报警在之后每拍重复
+
+    TR-->>R: TickResult
+    deactivate TR
+    R->>R: _recordedAlarmCount = Alarms.Records.Count
+    R->>R: 若 Homing 且全部 IsHomeDone → TryTransition(Ready)
+    R-->>U: TickResult
+    deactivate R
+</script>
+
+<h4>录制的输入域：只保证自洽</h4>
+
+<p><code>TickRecorder.FromJsonLines</code> 明确声明：「只保证本类写出的录制能被本类读回——按字段键查找、不校验多余键，未知字段与行尾多余字符会被忽略；手写或第三方产生的 JSON 不在保证范围内。」</p>
+
+<p>但有一条<b>跨版本</b>的容错是必需的：旧录制文件没有 <code>"wp"</code> 字段时，按 <code>steps.Length</code> 个空串解析（与当前录制器对空槽的表示一致），保证历史文件与新录制可互相回放。这是 B19。</p>
+
+<div class="note">
+<span class="t">为什么手写 JSON 而不引序列化库</span>
+<p>net48 上 <code>System.Text.Json</code> 要额外的 NuGet 包，而格式必须<b>逐字节可控</b>——录制文件进版本库、跨机器 diff 比对，任何库的默认行为变化（字段顺序、转义策略、空白）都会污染历史。手写拼接的代价是要自己处理字符串转义与截断末行，但换来的是「三年后的同一个 <code>ToJsonLines</code> 仍然产出同样的字节」。</p>
+</div>
+
+<table class="compact">
+<caption><b>表 4-4</b> 录制 JSON 的字段顺序（固定，便于 diff）</caption>
+<thead><tr><th style="width:24px">序</th><th style="width:100px">键</th><th>内容</th></tr></thead>
+<tbody>
+<tr><td class="num">1</td><td><code>"tick"</code></td><td>tick 序号</td></tr>
+<tr><td class="num">2</td><td><code>"now"</code></td><td><b>总毫秒整数</b>（不是 <code>hh:mm:ss</code>——后者跑过 24 小时会静默回绕）</td></tr>
+<tr><td class="num">3</td><td><code>"state"</code></td><td><code>MachineState</code> 字符串</td></tr>
+<tr><td class="num">4</td><td><code>"steps"</code></td><td>工站 × 流道展平的步骤号</td></tr>
+<tr><td class="num">5</td><td><code>"wp"</code></td><td>与 <code>steps</code> 同序的工件 ID，空槽为 <code>""</code></td></tr>
+<tr><td class="num">6</td><td><code>"inputs"</code></td><td>180 个输入</td></tr>
+<tr><td class="num">7</td><td><code>"outputs"</code></td><td>108 个输出</td></tr>
+<tr><td class="num">8</td><td><code>"alarms"</code></td><td>本拍新增的遗留报警码字符串</td></tr>
+</tbody>
+</table>
+
+</section>

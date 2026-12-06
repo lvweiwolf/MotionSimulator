@@ -1,0 +1,633 @@
+<!-- ══════════ 第 2 章 ══════════ -->
+<section id="ch2">
+<h2 class="ch"><span class="kicker">Chapter 02</span>静态结构：类图</h2>
+
+<p class="lead">本章从四个视角切分静态结构：整体类型全景（2.1）、工站层（2.2）、工件与流水（2.3）、硬件抽象与仿真（2.4）、整机与报警（2.5）。每张图只画「有实际引用关系」的边——依赖注入的构造参数、字段、方法签名都算；偶然出现在同一命名空间不算。</p>
+
+<h3 id="s2-1"><span class="idx">2.1</span>核心类型全景</h3>
+
+<p>先看全局。下图把 36 个源文件里的 51 个公开类型压缩到「职责单元」级：调度器在中心，向下依赖八个协作者，向上产出 <code>TickResult</code>，并通过录制器落盘。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d2-1"></div>
+  <figcaption><b>图 2-1</b> 核心类型全景。实线箭头为构造期注入的强依赖，虚线为可选注入（<code>null</code> 时退化为空实现或关闭该能力）。注意 <code>TickScheduler</code> 是唯一同时认识全部协作者的类型——它是组合根之外唯一的汇编点。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d2-1">
+flowchart TB
+    TS["<b>TickScheduler</b><br/>— 唯一汇编点 —<br/><i>_tickMs · _tick</i>"]
+
+    subgraph G1["① 硬件能力（接口）"]
+        direction TB
+        IO["<b>IIoBus</b><br/>BeginSnapshot<br/>Read / Write<br/>Commit"]
+        MO["<b>IMotionSystem</b><br/>MoveAbsolute<br/>StartHome<br/>Poll"]
+        VI["<b>IVisionSystem</b><br/>Start → IVisionJob<br/>Poll"]
+        DE["<b>IDeviceChannel</b><br/>Start → IDeviceJob<br/>Poll"]
+        CK["<b>IClock</b><br/>Now / Advance"]
+    end
+
+    subgraph G2["② 状态与协作者"]
+        direction TB
+        IS["<b>IStation[]</b><br/>按数组顺序推进"]
+        MP["<b>MachinePhaseMachine</b><br/>Current · EmergencyReleased<br/>TryTransition · ForceEmergencyStop"]
+        AC["<b>AlarmCenter</b><br/>HasActive · Raise"]
+        WT["<b>WorkpieceTracker</b><br/>TryGet / TryPlace<br/>登记流道数"]
+    end
+
+    subgraph G3["③ 可选注入与产物"]
+        direction TB
+        SF["<b>ISafetyEvaluator</b><br/>Evaluate（可选）"]
+        LG["<b>ILogSink</b><br/>Write（可选）"]
+        CX["<b>StationContext</b><br/>每站每 tick 新建"]
+        TR["<b>TickResult</b><br/>本拍结果快照"]
+    end
+
+    TS ==>|必选| G1
+    TS ==>|必选| G2
+    TS -.->|可选 / 产出| G3
+
+    classDef core fill:#1f4f8b,stroke:#14335c,stroke-width:2px,color:#ffffff
+    classDef g1 fill:#e8eff8,stroke:#1f4f8b,color:#1a1d21
+    classDef g2 fill:#e9f5ee,stroke:#1f6b45,color:#1a1d21
+    classDef g3 fill:#fdf4e3,stroke:#8a5a00,color:#1a1d21
+    class TS core
+    class IO,MO,VI,DE,CK g1
+    class IS,MP,AC,WT g2
+    class SF,LG,CX,TR g3
+</script>
+
+<h4>注入口的「必选 / 可选」划分</h4>
+
+<p>构造函数的参数列表本身就是一份契约。前九个参数没有默认值，缺一个就编译不过；后三个带 <code>= null</code>，缺省时按「该能力不存在」降级。</p>
+
+<table class="compact">
+<caption><b>表 2-1</b> <code>TickScheduler</code> 构造参数的必选性与缺省语义</caption>
+<thead><tr><th style="width:150px">参数</th><th style="width:66px">必选</th><th>缺省时的行为</th></tr></thead>
+<tbody>
+<tr><td><code>stations</code></td><td>是</td><td>—（null 抛 <code>ArgumentNullException</code>；Id 重复抛 <code>ArgumentException</code>）</td></tr>
+<tr><td><code>io</code> / <code>motion</code> / <code>vision</code> / <code>device</code> / <code>clock</code> / <code>machine</code> / <code>alarms</code></td><td>是</td><td>—（直接使用；由调用方保证非空）</td></tr>
+<tr><td><code>tickMs</code></td><td>是</td><td>—（<code>&lt;= 0</code> 抛 <code>ArgumentOutOfRangeException</code>）</td></tr>
+<tr><td><code>log</code></td><td>否</td><td>退化为 <code>NullLogSink.Instance</code>，日志静默丢弃</td></tr>
+<tr><td><code>safety</code></td><td>否</td><td><b>整段跳过安全评估</b>。急停与安全门都不再被检查——这是测试专用简化，不得用于生产接线</td></tr>
+<tr><td><code>workpieces</code></td><td>否</td><td>不登记工站流道数；<code>StationContext</code> 的五个工件 API 全部抛 <code>InvalidOperationException</code></td></tr>
+</tbody>
+</table>
+
+<div class="note bad">
+<span class="t">可选参数是双刃剑</span>
+<p><code>safety = null</code> 时调度器<b>完全没有</b>安全评估环节。这不是「宽松模式」，而是「安全机制不存在」。它存在的唯一理由是早期单元测试只需要验证工站推进顺序。<code>ScenarioRunner</code> 永远传入 <code>SafetyEvaluator</code>，生产接线也必须如此。<code>workpieces = null</code> 同理：它让 2026-12-06 之前的旧测试无需改动即可编译，但会让工件 API 在运行期抛异常，而不是静默返回 <code>null</code>——后者会把「忘了接线」变成远处的 <code>NullReferenceException</code>。</p>
+</div>
+
+<h3 id="s2-2"><span class="idx">2.2</span>工站层</h3>
+
+<p>工站层是本项目最需要精确表达的部分，因为「一个工站能做什么」完全由这里的类型表面决定。核心是三段式：<b>契约</b>（<code>IStation</code>）→ <b>原语</b>（<code>StepStationBase</code>）→ <b>能力入口</b>（<code>StationContext</code>）。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d2-2"></div>
+  <figcaption><b>图 2-2</b> 工站层类图。继承链只有一层（<code>IStation ← StepStationBase ← 具体工站</code>），组合关系集中在 <code>StepStationBase</code>：它持有 <code>LaneState[]</code>、步骤跳转历史、在检作业队列与等待计时字典。注意 <code>PendingJob</code> 是私有嵌套类，不对外暴露。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d2-2">
+classDiagram
+    direction TB
+
+    class IStation {
+        <<interface>>
+        +StationId Id
+        +int LaneCount
+        +string DisplayName
+        +LaneState[] Lanes
+        +bool IsHomeDone
+        +void Init(StationContext ctx)
+        +void HomeReset(StationContext ctx)
+        +void Tick(StationContext ctx)
+        +void OnFault(StationContext ctx)
+        +void OnResume(StationContext ctx)
+    }
+
+    class StepStationBase {
+        <<abstract>>
+        -long _stationTicks
+        -LaneState[] Lanes
+        -Dictionary _waits
+        -StepTransition[][] _history
+        -Dictionary _jobs
+        -bool _homeDone
+        +const int TransitionCapacity = 8
+        +void DiscardPendingJobs()
+        +IReadOnlyList~StepTransition~ RecentTransitions(int lane)
+        #void OnTick(StationContext ctx)*
+        #void OnInit(StationContext ctx)
+        #void OnHomeReset(StationContext ctx)
+        #void OnFaultCore(StationContext ctx)
+        #void OnResumeCore(StationContext ctx)
+        #bool StepElapsed(StationContext ctx, int lane, int ms)
+        #bool WaitUntil(StationContext ctx, string key, Func cond, int timeoutMs, out bool timedOut)
+        #void TrackJob(int lane, Workpiece wp, Func cond, Action cb)
+        #int DrainCompletedJobs(StationContext ctx, int lane)
+        #void Goto(int lane, int step)
+        #void SetHomeDone(bool done)
+        #void RaiseAlarm(AlarmCode code, string msg, int lane, AXIS axis)
+    }
+
+    class PendingJob {
+        <<nested>>
+        +Workpiece Workpiece
+        +Func~bool~ IsCompleted
+        +Action~StationContext,Workpiece~ OnCompleted
+    }
+
+    class StationContext {
+        <<sealed>>
+        +StationId Id
+        +long TickCount
+        +TimeSpan Now
+        +int TicksFor(int ms)
+        +bool In(INPUT p)
+        +void Out(OUTPUT p, bool v)
+        +void Move(AXIS axis, double pos, double rate)
+        +bool AxisDone(AXIS axis)
+        +bool AxisFaulted(AXIS axis, out AxisFaultKind kind)
+        +IVisionJob StartVision(string item, string recipe)
+        +IDeviceJob StartDevice(string cmd, int timeoutMs)
+        +void RaiseAlarm(AlarmCode code, string msg, int lane, int step, AXIS? axis)
+        +void Log(string message)
+        +Workpiece Workpiece(int lane)
+        +bool TryPlace(int lane, Workpiece wp)
+        +bool TryTransfer(int lane, StationId to, int toLane)
+        +bool TryLeave(int lane, out Workpiece wp)
+        +Workpiece CreateWorkpiece(string id)
+    }
+
+    class LaneState {
+        +int Step
+        +long StepEnteredTick
+        +int RetryCount
+    }
+
+    class StepTransition {
+        <<struct>>
+        +int From
+        +int To
+        +long AtTick
+        +long ElapsedTicks
+    }
+
+    class StationDescriptor {
+        <<sealed>>
+        +StationId Id
+        +string DisplayName
+        +int Lanes
+    }
+
+    class StationRegistry {
+        <<static>>
+        +IReadOnlyList~StationDescriptor~ All
+        +int TotalInstances
+        +string ModuleName(StationId id, int lane)
+    }
+
+    class DummyStation {
+        +enum Steps
+        #void OnTick(StationContext ctx)
+    }
+
+    IStation <|.. StepStationBase : 实现
+    StepStationBase <|-- DummyStation : 继承
+    StepStationBase *-- LaneState : 每流道一个
+    StepStationBase *-- PendingJob : 在检队列
+    StepStationBase ..> StepTransition : 环形缓冲记录
+    StepStationBase ..> StationContext : 每拍接收
+    StationContext ..> WorkpieceTracker : 转发工件 API
+    StationDescriptor --> StationId
+    StationRegistry ..> StationDescriptor : 声明顺序
+    StationRegistry ..> StationId
+</script>
+
+<h4>为什么 <code>Lanes</code> 在接口上，而 <code>LaneState</code> 是可变类</h4>
+
+<p><code>IStation.Lanes</code> 返回 <code>LaneState[]</code>——一个可被外部改写的数组。这不是疏忽，而是<b>故意的契约暴露</b>：调度器需要读它做卡步检测（<code>TickScheduler.AccumulateStuck</code>），录制器需要读它展平步骤号（<code>TickRecorder.Capture</code>）。若改成 <code>IReadOnlyList&lt;LaneState&gt;</code>，<code>LaneState</code> 仍要可变（工站自己在改），封装收益接近于零，却让两个只读消费者多绕一层。</p>
+
+<p>代价是「谁都能改工站的步骤号」。这一点由两条纪律兜住：调度器与录制器只读不写；<code>LaneState.Step</code> 的写入只发生在 <code>StepStationBase.Goto</code> 与子类的 <code>OnTick</code> 内（后者是遗留代码迁移时的常见写法，所以 <code>Tick</code> 里专门有一遍扫描 <code>_lastStep</code> 的补救逻辑，见 §5.3）。</p>
+
+<div class="note">
+<span class="t">双重记账：<code>StepEnteredTick</code> 的两个来源</span>
+<p><code>Goto</code> 会设置 <code>Lanes[lane].StepEnteredTick = _stationTicks</code>；而 <code>Tick</code> 开头的扫描若发现 <code>Step</code> 与 <code>_lastStep</code> 不一致（说明子类绕过了 <code>Goto</code> 直接写 <code>Step</code>），也会补记一条 <code>StepTransition</code> 并设置 <code>StepEnteredTick</code>。两条路径都记录，是因为遗留工站迁移时必然混用两种写法；漏记一半会让「为什么卡在这步」的排查失去依据。<code>Goto</code> 内的同号跳转（<code>from == step</code>）只是重置计时，不算跳转、不记历史。</p>
+</div>
+
+<h4>步骤跳转历史的环形缓冲</h4>
+
+<p>每条流道保留最近 8 条跳转（<code>TransitionCapacity</code>）。选环形缓冲而非 <code>Queue</code> 的理由很实际：<code>RecentTransitions</code> 在排查时会被反复调用，且必须返回<b>拷贝</b>（调用方不能拿到内部缓冲）；定长数组 + 头指针 + 计数三件套让「满了覆盖最旧一条」是 O(1)，且读出顺序永远是旧→新。</p>
+
+<div class="sig"><span class="cm">// StepStationBase.RecordTransition —— 满了覆盖最旧一条并前移队头</span>
+var transition = new StepTransition(from, to, _stationTicks, _stationTicks - enteredTick);
+if (_historyCount[lane] &lt; TransitionCapacity) {
+    buffer[(_historyHead[lane] + _historyCount[lane]) % TransitionCapacity] = transition;
+    _historyCount[lane]++;
+    return;
+}
+buffer[_historyHead[lane]] = transition;
+_historyHead[lane] = (_historyHead[lane] + 1) % TransitionCapacity;</div>
+
+<p>记录里带 <code>ElapsedTicks</code>（在 <code>From</code> 步停留了多少拍）而不只是 <code>From</code>/<code>To</code>，是因为现场排查的真实问题是「为什么这一步走了这么久」，而不只是「怎么走到这里的」。</p>
+
+<h3 id="s2-3"><span class="idx">2.3</span>工件与流水</h3>
+
+<p>工件模型的关键决定只有一句：<b><code>Workpiece</code> 是共享引用，站间移交只移动引用，不复制内容</b>。这一句撑起了整个「上游先放行、结论后补」的设计——迟到的检测结果写进同一个实例后，所有持有者立即可见。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d2-3"></div>
+  <figcaption><b>图 2-3</b> 工件模型类图。<code>WorkpieceTracker</code> 维护三张互为反查的表，这是「位置表是唯一事实源」的实现方式：<code>_slots</code>（位置→工件）、<code>_placement</code>（工件→位置，引用相等）、<code>_byId</code>（ID→工件，只增不减）。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d2-3">
+classDiagram
+    direction TB
+
+    class Workpiece {
+        <<sealed>>
+        -List~TestRecord~ _tests
+        +string Id
+        +string Code
+        +string ProCode
+        +WorkpieceState State
+        +string NgReason
+        +string ScrapReason
+        +long CreatedTick
+        +IReadOnlyList~TestRecord~ Tests
+        +void SetCode(string code)
+        +void SetProCode(string proCode)
+        +void RecordTest(string station, string item, bool pass, string detail, long atTick)
+        +void Judge(bool pass, string reason)
+        +void Scrap(string reason)
+    }
+
+    class WorkpieceState {
+        <<enumeration>>
+        Pending
+        Pass
+        Ng
+        Scrapped
+    }
+
+    class TestRecord {
+        <<readonly struct>>
+        +string Station
+        +string Item
+        +bool Pass
+        +string Detail
+        +long AtTick
+    }
+
+    class WorkpieceTracker {
+        <<sealed>>
+        -Dictionary _slots
+        -Dictionary _placement
+        -Dictionary~string,Workpiece~ _byId
+        -Dictionary~StationId,int~ _laneCounts
+        +void RegisterStation(StationId id, int laneCount)
+        +Workpiece Create(string id, long createdTick)
+        +bool TryGet(StationId station, int lane, out Workpiece wp)
+        +bool TryPlace(StationId station, int lane, Workpiece wp)
+        +bool TryRemove(StationId station, int lane, out Workpiece wp)
+        +bool TryLocate(string id, out StationId station, out int lane)
+        +Workpiece Find(string id)
+        +IReadOnlyList~Workpiece~ Active
+        +void Clear()
+    }
+
+    Workpiece *-- WorkpieceState : 累积判定
+    Workpiece *-- TestRecord : 检测记录
+    WorkpieceTracker o-- Workpiece : 位置表持引用
+    WorkpieceTracker ..> StationId : 槽位键
+</script>
+
+<h4>三张表的职责划分</h4>
+
+<table class="compact">
+<caption><b>表 2-2</b> <code>WorkpieceTracker</code> 内部索引与各自回答的问题</caption>
+<thead><tr><th style="width:190px">字段</th><th style="width:120px">键 → 值</th><th>回答的问题 / 约束</th></tr></thead>
+<tbody>
+<tr><td><code>_slots</code></td><td><code>(StationId,int)</code> → <code>Workpiece</code></td><td>「这个槽位上是谁？」——<code>TryGet</code> 与 <code>Active</code> 的唯一数据源</td></tr>
+<tr><td><code>_placement</code></td><td><code>Workpiece</code> → <code>(StationId,int)</code></td><td>「这个工件在哪？」——靠引用相等，让「同一工件占两个槽位」在 O(1) 内被拒绝</td></tr>
+<tr><td><code>_byId</code></td><td><code>string</code> → <code>Workpiece</code></td><td>「这个 ID 对应哪个实例？」——<b>只增不减</b>，下线后仍可追溯；<code>Clear()</code> 之前不删</td></tr>
+<tr><td><code>_laneCounts</code></td><td><code>StationId</code> → <code>int</code></td><td>「这个站有几条道？」——校验越界；为空时不校验（供独立单元测试）</td></tr>
+</tbody>
+</table>
+
+<p><code>TryPlace</code> 的四道前置检查顺序是刻意排定的，每一步都对应一类曾经发生过的静默失败：</p>
+
+<ol>
+<li><b>槽位已占用 → 返回 <code>false</code>，不覆盖。</b>覆盖会静默丢件：遗留 <code>01Pick.cs:252</code> 靠手工 <code>= null</code> 避免，漏写一处就是丢码。</li>
+<li><b>工件已在别处上机 → 返回 <code>false</code>，不重复放置。</b>这是 <code>_placement</code> 存在的全部理由。</li>
+<li><b>不是本 tracker 创建的实例 → 抛 <code>ArgumentException</code>。</b>外部 <code>new</code> 出来的工件哪怕 ID 相同也拒绝：否则同一 ID 会有两个实例在线，ID 唯一性与位置事实源同时失效。</li>
+<li><b>站在册、<code>lane</code> 在 <code>[0, laneCount)</code> → 否则抛异常。</b>拼错站名不会编译报错（枚举值合法），工件会掉进没有任何工站读取的孤儿槽位，只能靠卡步超时事后发现——这类静默失败值得在放置点就拒绝。</li>
+</ol>
+
+<div class="note ok">
+<span class="t"><code>Active</code> 为什么必须显式排序</span>
+<p><code>Dictionary</code> 的枚举顺序在 .NET Framework 上不保证稳定（受删除历史与哈希冲突影响）。若 <code>Active</code> 直接返回 <code>_slots.Values</code>，同一份程序在不同机器、不同运行次数下可能给出不同顺序——录制比对会随机变红。<code>Active</code> 因此拷贝成 <code>List</code> 后按 <code>(StationId, lane)</code> 升序排序，这正是硬约束 3「枚举顺序不得影响行为」的具体落地。</p>
+</div>
+
+<h3 id="s2-4"><span class="idx">2.4</span>硬件抽象与仿真实现</h3>
+
+<p>五个硬件接口加一个时钟接口，构成 Core 与物理世界之间的完整边界。仿真层为每个接口提供一个实现，且每个实现都携带「可注入故障」或「脚本化应答」的能力，使工站层的失败分支能在无实机条件下被确定性验证。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d2-4"></div>
+  <figcaption><b>图 2-4</b> 硬件抽象与仿真实现的对应关系。左列是 Core 内的接口，右列是 Simulation 内的实现。每个实现都额外提供 Core 不知道的测试钩子（如 <code>InjectFault</code>、<code>Enqueue</code>、<code>SetInput</code>），这些钩子不进接口，因此不会污染生产契约。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d2-4">
+classDiagram
+    direction LR
+
+    class IIoBus {
+        <<interface>>
+        +void BeginSnapshot()
+        +bool Read(INPUT p)
+        +void Write(OUTPUT p, bool v)
+        +void Commit()
+        +bool ReadOutput(OUTPUT p)
+    }
+    class SimulatedIoBus {
+        -bool[] _inputs
+        -bool[] _readView
+        -bool[] _outputs
+        -bool[] _writeBuf
+        -WiringMap _map
+        +void SetInput(INPUT p, bool v)
+        +void ScheduleInput(long tick, INPUT p, bool v)
+    }
+
+    class IClock {
+        <<interface>>
+        +TimeSpan Now
+        +void Advance(TimeSpan delta)
+    }
+    class VirtualClock {
+        -TimeSpan _now
+        +void SetNow(TimeSpan value)
+    }
+    class SystemClock {
+        -Stopwatch _sw
+    }
+
+    class IMotionSystem {
+        <<interface>>
+        +void Enable(AXIS axis)
+        +bool IsMoveDone(AXIS axis)
+        +bool IsMoveFaulted(AXIS axis, out AxisFaultKind kind)
+        +void StartHome(AXIS axis, int timeoutMs)
+        +double GetPosition(AXIS axis)
+        +void Poll()
+    }
+    class SimulatedMotionSystem {
+        -AxisState[] _axes
+        -TimeSpan _moveDuration
+        -TimeSpan _homeDuration
+        +void SetMoveDuration(TimeSpan d)
+        +void SetHomeDuration(TimeSpan d)
+        +void InjectFault(AXIS axis, AxisFaultKind kind)
+    }
+
+    class IVisionSystem {
+        <<interface>>
+        +IVisionJob Start(string itemName, string recipe)
+        +void Poll()
+    }
+    class ScriptedVision {
+        -Queue~Entry~ _script
+        +void Enqueue(string item, TimeSpan d, bool ok, string result)
+        +int PendingCount
+    }
+    class IVisionJob {
+        <<interface>>
+        +bool IsCompleted
+        +bool Success
+        +string Result
+        +bool TryGetFailure(out string reason)
+    }
+    class ScriptedVisionJob
+
+    class IDeviceChannel {
+        <<interface>>
+        +IDeviceJob Start(string command, int timeoutMs)
+        +void Poll()
+    }
+    class ScriptedDeviceChannel {
+        -Queue~Entry~ _script
+        +void Enqueue(string cmd, TimeSpan d, bool ok, string payload)
+        +int PendingCount
+    }
+    class IDeviceJob {
+        <<interface>>
+        +bool IsCompleted
+        +bool Success
+        +string Payload
+        +bool TimedOut
+        +bool TryGetFailure(out string reason)
+    }
+    class ScriptedDeviceJob
+
+    class WiringMap {
+        +IReadOnlyList Links
+        +void Link(OUTPUT from, INPUT to)
+        +bool TryGetInputs(OUTPUT from, out INPUT[] targets)
+    }
+
+    SimulatedIoBus ..|> IIoBus : 实现
+    VirtualClock ..|> IClock : 实现
+    SystemClock ..|> IClock : 实现
+    SimulatedMotionSystem ..|> IMotionSystem : 实现
+    ScriptedVision ..|> IVisionSystem : 实现
+    ScriptedVision ..> ScriptedVisionJob : 创建
+    ScriptedVisionJob ..|> IVisionJob : 实现
+    ScriptedDeviceChannel ..|> IDeviceChannel : 实现
+    ScriptedDeviceChannel ..> ScriptedDeviceJob : 创建
+    ScriptedDeviceJob ..|> IDeviceJob : 实现
+    SimulatedIoBus --> WiringMap : 提交时应用接线
+</script>
+
+<h4>三个实现共有的设计选择：完成时刻必须落在 tick 边界</h4>
+
+<p><code>ScriptedVision</code> 与 <code>ScriptedDeviceChannel</code> 都有一个看起来多余的行为：<b>零时长条目也不在 <code>Start</code> 时同步完成，而要等下一次 <code>Poll</code></b>。</p>
+
+<div class="sig"><span class="cm">// ScriptedVision.Start —— 注意最后一个实参 false（未完成）</span>
+var job = new ScriptedVisionJob(e.Success, e.Result, _clock.Now, e.Duration, <b>false</b>);
+_active.Add(job);
+return job;</div>
+
+<p>若允许同步完成，那么「发起时已完成」的作业会在同一拍内被 <code>DrainCompletedJobs</code> 立即回收，而「跨拍完成」的作业要等下一拍。两种时序在录制里会呈现不同形状，且同步完成会让人误以为可以省略 <code>Poll</code>。统一到 tick 边界后，<b>所有 job 的完成时刻都只可能是某个 tick 的 <code>Poll</code> 之后</b>，模型只有一个。</p>
+
+<h4>超时判定必须先于完成判定</h4>
+
+<p><code>SimulatedMotionSystem.PollAxis</code> 与 <code>ScriptedDeviceJob.Advance</code> 都遵循同一条顺序：<b>先查超时，再看是否完成</b>。</p>
+
+<div class="sig"><span class="cm">// SimulatedMotionSystem.PollAxis —— 回原分支</span>
+if (now - s.HomeStartAt &gt;= TimeSpan.FromMilliseconds(s.HomeTimeoutMs)) {
+    s.HomeFault = AxisFaultKind.HomeTimeout;
+    s.HomeActive = false;
+    return;                       <span class="cm">// 超时不消费 PendingFault：注入的故障留给下一次动作</span>
+}
+if (s.PendingFault != AxisFaultKind.None) { ... }
+if (now - s.HomeStartAt &gt;= _homeDuration) { s.HomeDone = true; }</div>
+
+<p>反过来的话，当 <code>HomeDuration &gt; timeoutMs</code>（超时预算比动作本身还短）时，完成判定会永远先命中，<b>超时分支成为不可达代码</b>——而这类配置错误恰恰是最需要被测出来的。</p>
+
+<div class="note">
+<span class="t">仿真层的 bug 也可能是真实 bug 的提示</span>
+<p><code>PollAxis</code> 里有一句注释值得记住：「home 分支末尾的 <code>return</code> 会跳过其后所有分支：新增动作类型必须在各分支入口显式互斥清理，不能只在末尾追加 <code>if</code>。」这是仿真实现里踩过的坑——一开始 move 分支写在 home 之后且未互斥，导致 home 进行中时 move 逻辑仍会执行。修好后保留注释，提醒后续新增动作类型的人。</p>
+</div>
+
+<h3 id="s2-5"><span class="idx">2.5</span>整机、报警与安全</h3>
+
+<p>这三个关注点共同决定「机器什么时候停、停在哪、怎么回来」。它们的关系是：<code>SafetyEvaluator</code> 是每 tick 的第一个动作，它可能直接改写整机状态并关断安全输出；<code>AlarmCenter</code> 是工站与轴的报警汇聚点，调度器只读它的 <code>HasActive</code>；<code>MachinePhaseMachine</code> 是唯一权威状态。</p>
+
+<figure>
+  <div class="mmd-host" data-src="d2-5"></div>
+  <figcaption><b>图 2-5</b> 整机、安全与报警类图。<code>SafetyEvaluator</code> 同时持有 <code>IIoBus</code>、<code>IMotionSystem</code>、<code>MachinePhaseMachine</code> 与 <code>IClock</code>——它是唯一被允许「越权」直接改整机状态的组件，因为急停必须在同一拍内生效，不能等调度器的门控判断。</figcaption>
+</figure>
+<script type="text/plain" class="mmd-src" id="d2-5">
+classDiagram
+    direction TB
+
+    class MachinePhaseMachine {
+        +MachineState Current
+        +bool EmergencyReleased
+        +event Action Transitioned
+        +bool TryTransition(MachineState target, out string reason)
+        +void ForceEmergencyStop()
+        -static IReadOnlyDictionary Allowed
+    }
+
+    class MachineState {
+        <<enumeration>>
+        Idle
+        Homing
+        Ready
+        Running
+        Paused
+        Faulted
+        EStopped
+    }
+
+    class ISafetyEvaluator {
+        <<interface>>
+        +SafetyResult Evaluate()
+    }
+
+    class SafetyEvaluator {
+        -INPUT[] Doors
+        -bool _prevEmergency
+        +SafetyResult Evaluate()
+        -void OnEmergency()
+        -void OnEmergencyReleased(bool wasActive)
+        -bool OnDoorOpen(string doorName)
+    }
+
+    class SafetyResult {
+        <<readonly struct>>
+        +bool EmergencyActive
+        +bool DoorOpen
+        +bool ShouldPause
+        +bool ShouldEStop
+        +string Reason
+    }
+
+    class AlarmCenter {
+        -List~AlarmRecord~ _records
+        +IReadOnlyList~AlarmRecord~ Records
+        +bool HasActive
+        +event Action Raised
+        +void Raise(AlarmRecord r)
+        +void Clear()
+    }
+
+    class AlarmRecord {
+        +AlarmCode Code
+        +string Message
+        +StationId Station
+        +int Lane
+        +int Step
+        +TimeSpan At
+        +double[] AxisPositions
+        +bool[] InputSnapshot
+        +int LegacyCode
+    }
+
+    class AlarmCode {
+        <<readonly struct>>
+        +int Value
+        +AlarmCategory Category
+        +string Text
+    }
+
+    class AlarmCatalog {
+        <<static>>
+        +AlarmCode AxisHomeStartFailed
+        +AlarmCode AxisPositionFailed
+        +AlarmCode ForInput(INPUT p, bool on)
+        +int LegacyCodeOf(AlarmCode c, AXIS a)
+    }
+
+    class SafeOutputs {
+        <<static>>
+        +IReadOnlyList~OUTPUT~ All
+        +void TurnOffAll(IIoBus io)
+    }
+
+    class LegacyAlarmCodes {
+        <<static>>
+        +int Io(INPUT p, bool on)
+        +int Scan(smname n)
+        +int Business(ErrCode e)
+        +int Comm(TCPName t)
+        +int AxisLegacy(AxisFaultKind k, AXIS a)
+    }
+
+    MachinePhaseMachine *-- MachineState : 当前相位
+    SafetyEvaluator ..|> ISafetyEvaluator : 实现
+    SafetyEvaluator --> MachinePhaseMachine : 直接改状态
+    SafetyEvaluator --> IIoBus : 读急停/门 · 写安全输出
+    SafetyEvaluator --> SafeOutputs : 急停时关断
+    SafetyEvaluator ..> SafetyResult : 产出
+    AlarmCenter o-- AlarmRecord : 审计序列
+    AlarmRecord *-- AlarmCode : 码
+    AlarmCatalog ..> AlarmCode : 定义常量
+    AlarmCatalog ..> LegacyAlarmCodes : 换算遗留号
+    SafeOutputs ..> IIoBus : 只写不提交
+</script>
+
+<h4>安全输出：只写不提交</h4>
+
+<p><code>SafeOutputs.TurnOffAll</code> 只调 <code>io.Write</code>，<b>不调 <code>io.Commit</code></b>。这条约束的理由是写缓冲的所有权：提交归调度器在 tick 末尾统一做。若 <code>TurnOffAll</code> 自己提交，会提前把写缓冲落到输出镜像，与本 tick 稍后写同一槽位的工站输出争用，最终落地的值取决于调用顺序——一个纯时序偶然。</p>
+
+<div class="note warn">
+<span class="t">因此脱离 tick 调用时必须自己补一次 <code>Commit</code></span>
+<p><code>ScenarioRunner.Pause()</code> 就是这样一个例子：它在 tick 之外调用 <code>SafeOutputs.TurnOffAll(Io)</code>，此时没有 tick 会替它提交，灯实际没灭。所以紧接着必须 <code>Io.Commit()</code>。<code>EndToEndTests.PauseResume_ContinuesFromCurrentStep</code> 正是断言了这一点（<code>Assert.False(r.Io.ReadOutput(OUTPUT.启动按钮灯))</code>）。</p>
+</div>
+
+<h4>报警码的双轨制</h4>
+
+<p><code>AlarmCatalog</code> 是新码（轴类用 6001–6006 稳定码），<code>LegacyAlarmCodes</code> 是遗留算术（轴类用 <code>100+轴</code> / <code>250+轴</code> 等），两者通过 <code>AlarmRecord.LegacyCode</code> 关联。这样新系统内部用稳定码（不随轴数量变化），而现场历史记录、设备手册、维修经验仍能按旧号检索。</p>
+
+<table class="compact">
+<caption><b>表 2-3</b> 遗留报警号算术（<code>LegacyAlarmCodes</code>），非轴类必须逐项相等（B10）</caption>
+<thead><tr><th style="width:110px">类别</th><th style="width:200px">算术</th><th>示例</th></tr></thead>
+<tbody>
+<tr><td>IO 点</td><td><code>1000 + 2*(int)p + (on ? 0 : 1)</code></td><td>偶数偏移 = 感应失败，奇数偏移 = 感应仍存在</td></tr>
+<tr><td>扫码</td><td><code>2000 + (int)n</code></td><td><code>smname</code> 枚举</td></tr>
+<tr><td>业务</td><td><code>3000 + (int)e</code></td><td><code>ErrCode</code> 枚举</td></tr>
+<tr><td>通讯</td><td><code>5000 + (int)t</code></td><td><code>TCPName</code> 枚举</td></tr>
+<tr><td>轴 · 回原启动失败</td><td><code>100 + (int)a</code></td><td rowspan="6">轴类改用 6001–6006 稳定码，旧值写入 <code>LegacyCode</code></td></tr>
+<tr><td>轴 · 回原超时</td><td><code>150 + (int)a</code></td></tr>
+<tr><td>轴 · 原点无信号</td><td><code>200 + (int)a</code></td></tr>
+<tr><td>轴 · 定位失败</td><td><code>250 + (int)a</code></td></tr>
+<tr><td>轴 · 接触限位</td><td><code>300 + (int)a</code></td></tr>
+<tr><td>轴 · 驱动报警</td><td><code>10000 + (int)a</code></td></tr>
+</tbody>
+</table>
+
+<div class="note">
+<span class="t"><code>AlarmCatalog.AxisKindOf</code> 为什么靠值反查</span>
+<p>轴类报警的遗留号需要知道 <code>AxisFaultKind</code>，而 <code>AlarmCode</code> 结构里只存了一个 <code>int Value</code>。反查（<code>if (c.Value == AxisPositionFailed.Value) return AxisFaultKind.PositionFailed;</code>）虽然啰嗦，但避免了给 <code>AlarmCode</code> 增加一个只在轴类有意义的字段——那会让 180 个 IO 点报警都携带一个恒为 <code>None</code> 的枚举。六个分支的代价小于一个语义污染的字段。</p>
+</div>
+
+</section>

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>MotionSimulator 详细设计（UML 版）</title>
+<style>
+:root{
+  --ink:#1a1d21;
+  --ink-soft:#444b54;
+  --ink-mute:#6b7480;
+  --rule:#dfe3e8;
+  --rule-soft:#eceff3;
+  --paper:#ffffff;
+  --wash:#f6f7f9;
+  --wash-2:#eef1f5;
+  --accent:#1f4f8b;
+  --accent-soft:#e8eff8;
+  --warn:#8a5a00;
+  --warn-soft:#fdf4e3;
+  --ok:#1f6b45;
+  --ok-soft:#e9f5ee;
+  --bad:#8c2f2f;
+  --bad-soft:#fbebeb;
+  --mono:"Cascadia Mono","Consolas","SFMono-Regular",monospace;
+  --sans:"Microsoft YaHei","PingFang SC","Source Han Sans SC","Segoe UI",sans-serif;
+  --serif:"Songti SC","Source Han Serif SC","SimSun",serif;
+}
+*{box-sizing:border-box}
+html{font-size:16px}
+body{
+  margin:0;background:var(--paper);color:var(--ink);
+  font-family:var(--sans);font-size:15px;line-height:1.78;
+  -webkit-font-smoothing:antialiased;
+}
+.page{max-width:1000px;margin:0 auto;padding:0 56px 120px}
+
+/* ── 封面 ────────────────────────────── */
+.cover{
+  padding:120px 0 72px;border-bottom:2px solid var(--ink);margin-bottom:8px;
+}
+.cover .eyebrow{
+  font-family:var(--mono);font-size:12px;letter-spacing:.22em;
+  text-transform:uppercase;color:var(--accent);margin-bottom:26px;
+}
+.cover h1{
+  font-family:var(--serif);font-size:46px;line-height:1.24;margin:0 0 8px;
+  font-weight:700;letter-spacing:-.01em;
+}
+.cover h2{
+  font-family:var(--serif);font-size:22px;font-weight:400;color:var(--ink-soft);
+  margin:0 0 42px;letter-spacing:.01em;
+}
+.cover .rule{height:1px;background:var(--rule);margin:0 0 34px}
+.meta{display:grid;grid-template-columns:120px 1fr;gap:9px 22px;font-size:13.5px}
+.meta dt{color:var(--ink-mute);font-family:var(--mono);font-size:12px;letter-spacing:.06em;padding-top:2px}
+.meta dd{margin:0;color:var(--ink-soft)}
+.meta dd b{color:var(--ink);font-weight:600}
+
+/* ── 目录 ────────────────────────────── */
+.toc{padding:44px 0 10px;border-bottom:1px solid var(--rule)}
+.toc h2{font-family:var(--mono);font-size:12px;letter-spacing:.2em;color:var(--ink-mute);
+  text-transform:uppercase;margin:0 0 22px;font-weight:600}
+.toc ol{list-style:none;margin:0;padding:0;columns:2;column-gap:52px}
+.toc li{margin:0 0 7px;font-size:13.5px;break-inside:avoid}
+.toc li a{color:var(--ink-soft);text-decoration:none;display:flex;gap:10px}
+.toc li a:hover{color:var(--accent)}
+.toc li .n{font-family:var(--mono);font-size:11.5px;color:var(--accent);min-width:34px}
+.toc li.sub{padding-left:34px;font-size:12.5px}
+.toc li.sub a{color:var(--ink-mute)}
+
+/* ── 章节标题 ────────────────────────── */
+section{margin-top:76px;scroll-margin-top:24px}
+h2.ch{
+  font-family:var(--serif);font-size:30px;font-weight:700;margin:0 0 6px;
+  padding-bottom:14px;border-bottom:2px solid var(--ink);letter-spacing:-.01em;
+}
+h2.ch .kicker{
+  display:block;font-family:var(--mono);font-size:11.5px;letter-spacing:.2em;
+  color:var(--accent);margin-bottom:12px;font-weight:600;
+}
+h3{
+  font-size:19px;font-weight:700;margin:52px 0 14px;letter-spacing:-.005em;
+  padding-bottom:7px;border-bottom:1px solid var(--rule);
+}
+h3 .idx{font-family:var(--mono);font-size:13px;color:var(--accent);margin-right:10px;font-weight:600}
+h4{font-size:15.5px;font-weight:700;margin:30px 0 10px;color:var(--ink)}
+h5{font-size:14px;font-weight:700;margin:22px 0 8px;color:var(--ink-soft)}
+p{margin:0 0 14px}
+.lead{font-size:16.5px;color:var(--ink-soft);line-height:1.8}
+
+/* ── 图表容器 ────────────────────────── */
+figure{
+  margin:28px 0 30px;padding:22px 18px 14px;background:var(--wash);
+  border:1px solid var(--rule);break-inside:avoid;
+}
+figure .mmd-host{display:flex;justify-content:center;overflow-x:auto;padding:6px 0 10px}
+figure .mmd-host svg{max-width:100%;height:auto}
+
+/* 宽图（宽高比 > 1.55）：屏幕下允许横向滚动，PDF 中落到横版页 */
+figure.land .mmd-host{justify-content:flex-start}
+figure.land .mmd-host svg{min-width:860px}
+figcaption{
+  font-size:12.5px;color:var(--ink-mute);text-align:left;padding:12px 4px 0;
+  border-top:1px solid var(--rule);line-height:1.65;
+}
+figcaption b{color:var(--ink-soft);font-weight:600;font-family:var(--mono);font-size:11.5px;
+  letter-spacing:.06em;margin-right:8px}
+
+/* ── 表格 ────────────────────────────── */
+table{border-collapse:collapse;width:100%;margin:20px 0 26px;font-size:13.5px;break-inside:avoid}
+caption{caption-side:top;text-align:left;font-size:12.5px;color:var(--ink-mute);
+  padding-bottom:9px;line-height:1.6}
+caption b{color:var(--ink-soft);font-family:var(--mono);font-size:11.5px;letter-spacing:.06em;margin-right:8px}
+th{
+  background:var(--wash-2);text-align:left;font-weight:700;font-size:12.5px;
+  padding:10px 12px;border-bottom:1.5px solid var(--ink);color:var(--ink);
+  vertical-align:bottom;
+}
+td{padding:9px 12px;border-bottom:1px solid var(--rule-soft);vertical-align:top;line-height:1.66}
+tbody tr:last-child td{border-bottom:1px solid var(--rule)}
+table.compact td,table.compact th{padding:7px 10px;font-size:12.8px}
+td code,th code{font-size:12px}
+td.num{font-family:var(--mono);text-align:right;white-space:nowrap}
+
+/* ── 代码 ────────────────────────────── */
+code{font-family:var(--mono);font-size:12.8px;background:var(--wash-2);
+  padding:1px 5px;border-radius:2px;color:#232a33}
+pre{
+  background:#1d232b;color:#dfe5ec;padding:18px 20px;overflow-x:auto;
+  font-family:var(--mono);font-size:12.4px;line-height:1.7;margin:18px 0 24px;
+  border-left:3px solid var(--accent);break-inside:avoid;
+}
+pre code{background:none;padding:0;color:inherit;font-size:inherit}
+pre .c{color:#7f8e9f;font-style:italic}
+pre .k{color:#7fb3e8}
+pre .s{color:#a8d4a0}
+
+/* ── 提示块 ──────────────────────────── */
+.note{
+  margin:22px 0;padding:15px 18px;border-left:3px solid var(--accent);
+  background:var(--accent-soft);font-size:13.8px;line-height:1.72;
+}
+.note .t{font-weight:700;font-size:12px;letter-spacing:.1em;font-family:var(--mono);
+  color:var(--accent);display:block;margin-bottom:6px}
+.note.warn{border-left-color:var(--warn);background:var(--warn-soft)}
+.note.warn .t{color:var(--warn)}
+.note.ok{border-left-color:var(--ok);background:var(--ok-soft)}
+.note.ok .t{color:var(--ok)}
+.note.bad{border-left-color:var(--bad);background:var(--bad-soft)}
+.note.bad .t{color:var(--bad)}
+.note p:last-child{margin-bottom:0}
+.note ul,.note ol{margin:6px 0 0;padding-left:22px}
+.note li{margin:3px 0}
+
+/* ── 签名块 ──────────────────────────── */
+.sig{
+  margin:14px 0 18px;padding:14px 16px;background:var(--wash);border:1px solid var(--rule);
+  font-family:var(--mono);font-size:12.6px;line-height:1.75;white-space:pre-wrap;
+  overflow-x:auto;break-inside:avoid;
+}
+.sig .cm{color:var(--ink-mute)}
+
+/* ── 徽章 ────────────────────────────── */
+.badge{
+  display:inline-block;font-family:var(--mono);font-size:10.5px;letter-spacing:.08em;
+  padding:1px 7px;border-radius:2px;vertical-align:1px;font-weight:600;white-space:nowrap;
+}
+.badge.b1{background:var(--accent-soft);color:var(--accent)}
+.badge.b2{background:var(--ok-soft);color:var(--ok)}
+.badge.b3{background:var(--warn-soft);color:var(--warn)}
+.badge.b4{background:var(--bad-soft);color:var(--bad)}
+.badge.b5{background:var(--wash-2);color:var(--ink-mute)}
+
+/* ── 列表 ────────────────────────────── */
+ul,ol{margin:0 0 16px;padding-left:24px}
+li{margin:5px 0}
+li>ul,li>ol{margin:5px 0}
+dl{margin:0 0 18px}
+dt{font-weight:700;font-size:13.8px;margin-top:14px}
+dd{margin:3px 0 0 0;font-size:13.8px;color:var(--ink-soft)}
+
+/* ── 分页 ────────────────────────────── */
+.pb{break-after:page;page-break-after:always;height:0}
+hr.sep{border:0;border-top:1px solid var(--rule);margin:44px 0}
+
+/* ── 打印 / PDF ──────────────────────── */
+@page{size:A4;margin:16mm 15mm 18mm}
+@page land{size:A4 landscape;margin:11mm 12mm}
+@media print{
+  /* 宽图（宽高比 > 1.55）自动落到 A4 横版，避免在竖版里被压到不可辨 */
+  figure.land{page:land;break-before:page;break-after:page;margin:0;padding:10px 8px 6px}
+  figure.land .mmd-host svg{max-width:100%!important;max-height:530px!important}
+  figure.land figcaption{font-size:8.4pt;padding-top:8px}
+  html{font-size:11.5pt}
+  body{font-size:10pt;line-height:1.62}
+  .page{max-width:none;padding:0}
+  .cover{padding:40px 0 34px;break-after:page}
+  .cover h1{font-size:34px}
+  .cover h2{font-size:17px}
+  .toc{break-after:page;padding-top:0}
+  section{margin-top:0;break-before:page}
+  section:first-of-type{break-before:auto}
+  h2.ch{font-size:22px}
+  h3{font-size:14pt;margin-top:22px}
+  figure{margin:14px 0 16px;padding:12px 10px 8px;break-before:auto;break-after:auto;break-inside:avoid}
+  figure .mmd-host svg{max-height:860px!important}
+  table{font-size:8.6pt;margin:12px 0 16px;break-inside:auto}
+  thead{display:table-header-group}
+  tr{break-inside:avoid}
+  th{font-size:8.4pt;padding:6px 7px}
+  td{padding:5px 7px}
+  pre{font-size:8.2pt;padding:11px 13px;margin:12px 0 14px}
+  .sig{font-size:8.4pt;padding:9px 11px}
+  .note{padding:10px 13px;font-size:9.2pt;margin:14px 0}
+  .mmd-host svg{max-width:100%!important;height:auto!important}
+  h3,h4,caption{break-after:avoid}
+  figcaption{font-size:8.4pt}
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+<!-- ══════════ 封面 ══════════ -->
+<div class="cover">
+  <div class="eyebrow">Detailed Design · UML Edition</div>
+  <h1>MotionSimulator<br/>详细设计说明书</h1>
+  <h2>LCD 产线运控软件 · 运行机制重制版<br/>接口说明 · 类图 · 时序图</h2>
+  <div class="rule"></div>
+  <dl class="meta">
+    <dt>文档版本</dt><dd>v1.0（对应基线 <b>8157331</b>）</dd>
+    <dt>编制日期</dt><dd>2026-12-06</dd>
+    <dt>技术栈</dt><dd>C# 7.3 · .NET Framework 4.8（<code>net48</code>）· xUnit</dd>
+    <dt>代码规模</dt><dd>src 36 个文件 / 4,245 行；tests 18 个文件 / 3,739 行</dd>
+    <dt>验证状态</dt><dd><span class="badge b2">构建 0 警告 0 错误</span> <span class="badge b2">239 例测试全通过</span></dd>
+    <dt>设计基线</dt><dd><code>docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md</code><br/><code>docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md</code></dd>
+    <dt>文档定位</dt><dd>面向接手者的<b>实现级</b>设计说明：以 UML 的静态结构（类图）与动态行为（时序图、状态机）为骨架，逐一给出接口契约。所有签名、约束与不变式均取自当前源码，而非设计稿的理想形态。</dd>
+  </dl>
+</div>
+
+<!-- ══════════ 目录 ══════════ -->
+<nav class="toc">
+  <h2>目录</h2>
+  <ol>
+    <li><a href="#ch1"><span class="n">01</span>设计总览与分层架构</a></li>
+    <li class="sub"><a href="#s1-1">1.1 项目定位</a></li>
+    <li class="sub"><a href="#s1-2">1.2 分层结构与依赖方向</a></li>
+    <li class="sub"><a href="#s1-3">1.3 包结构与关注点地图</a></li>
+    <li class="sub"><a href="#s1-4">1.4 六条硬约束</a></li>
+    <li><a href="#ch2"><span class="n">02</span>静态结构：类图</a></li>
+    <li class="sub"><a href="#s2-1">2.1 核心类型全景</a></li>
+    <li class="sub"><a href="#s2-2">2.2 工站层</a></li>
+    <li class="sub"><a href="#s2-3">2.3 工件与流水</a></li>
+    <li class="sub"><a href="#s2-4">2.4 硬件抽象与仿真实现</a></li>
+    <li class="sub"><a href="#s2-5">2.5 整机、报警与安全</a></li>
+    <li><a href="#ch3"><span class="n">03</span>接口说明</a></li>
+    <li class="sub"><a href="#s3-1">3.1 IStation：工站契约</a></li>
+    <li class="sub"><a href="#s3-2">3.2 StationContext：能力入口</a></li>
+    <li class="sub"><a href="#s3-3">3.3 StepStationBase：步进原语</a></li>
+    <li class="sub"><a href="#s3-4">3.4 硬件抽象五接口</a></li>
+    <li class="sub"><a href="#s3-5">3.5 工件与追踪器接口</a></li>
+    <li class="sub"><a href="#s3-6">3.6 整机与报警接口</a></li>
+    <li class="sub"><a href="#s3-7">3.7 仿真层接口</a></li>
+    <li><a href="#ch4"><span class="n">04</span>动态行为：时序图</a></li>
+    <li class="sub"><a href="#s4-1">4.1 单 tick 主循环</a></li>
+    <li class="sub"><a href="#s4-2">4.2 回原流程</a></li>
+    <li class="sub"><a href="#s4-3">4.3 启动 / 暂停 / 恢复</a></li>
+    <li class="sub"><a href="#s4-4">4.4 报警停机</a></li>
+    <li class="sub"><a href="#s4-5">4.5 急停与释放</a></li>
+    <li class="sub"><a href="#s4-6">4.6 安全门打开</a></li>
+    <li class="sub"><a href="#s4-7">4.7 跨站移交与在检作业</a></li>
+    <li class="sub"><a href="#s4-8">4.8 录制与回放</a></li>
+    <li><a href="#ch5"><span class="n">05</span>状态机</a></li>
+    <li class="sub"><a href="#s5-1">5.1 整机状态机</a></li>
+    <li class="sub"><a href="#s5-2">5.2 转换表与拒绝语义</a></li>
+    <li class="sub"><a href="#s5-3">5.3 流道步骤生命周期</a></li>
+    <li class="sub"><a href="#s5-4">5.4 轴运动状态</a></li>
+    <li><a href="#ch6"><span class="n">06</span>行为契约与设计决策</a></li>
+    <li class="sub"><a href="#s6-1">6.1 B1–B20 契约矩阵</a></li>
+    <li class="sub"><a href="#s6-2">6.2 关键决策与理由</a></li>
+    <li class="sub"><a href="#s6-3">6.3 设计稿与实现的偏差</a></li>
+    <li><a href="#ch7"><span class="n">07</span>已知缺口与演进路线</a></li>
+    <li><a href="#ch8"><span class="n">08</span>附录</a></li>
+    <li class="sub"><a href="#s8-1">8.1 类型索引</a></li>
+    <li class="sub"><a href="#s8-2">8.2 测试与契约映射</a></li>
+  </ol>
+</nav>
+
