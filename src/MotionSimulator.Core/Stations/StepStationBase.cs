@@ -204,6 +204,14 @@ namespace MotionSimulator.Core.Stations
         /// 登记一件在检作业：发起时给出完成判据与回调，结果由 <see cref="DrainCompletedJobs"/> 按发起顺序回收。
         /// 委托不要捕获 <see cref="StationContext"/>——每 tick 都会新建一个，回调收到的才是当前那个。
         /// </summary>
+        /// <remarks>
+        /// 三条使用约束：
+        /// 一、完成判据与回调都不得抛异常——判据抛会让该流道的队头永久卡死，回调抛会让异常穿出 OnTick
+        /// （<c>TickScheduler</c> 不接异常）并中止整拍。
+        /// 二、不要登记「已经完成」的作业：它会在紧随其后的回收里立刻被放出；若回调无条件再登记，就成了死循环。
+        /// 三、不要在回调内调用 <see cref="HomeReset"/>：它只清字典、不中止正在遍历的 List，
+        /// 已作废的作业仍会被继续触发。
+        /// </remarks>
         protected void TrackJob(int lane, Workpiece workpiece, Func<bool> isCompleted, Action<StationContext, Workpiece> onCompleted)
         {
             CheckLane(lane);
@@ -232,6 +240,11 @@ namespace MotionSimulator.Core.Stations
         /// 回收该流道已完成的作业，返回本次回收件数。从头依次取，遇到第一件未完成立即停：
         /// 后发起却先完成的作业不得越过前面的，保证回调触发顺序等于发起顺序。
         /// </summary>
+        /// <remarks>
+        /// 与 <see cref="TrackJob"/> 相同的三条使用约束：判据与回调不得抛异常（判据抛会卡死该流道队头，
+        /// 回调抛会让异常穿出 OnTick 并中止整拍）；回调内不要调用 <see cref="HomeReset"/>；
+        /// 也不要递归登记已完成作业（它会在本次回收里立刻再被放出）。
+        /// </remarks>
         protected int DrainCompletedJobs(StationContext ctx, int lane)
         {
             CheckLane(lane);
