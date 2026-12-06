@@ -22,7 +22,7 @@
 - 每个任务先写失败测试、跑红、再实现、跑绿；实现后做一次变异验证（改坏实现，测试必须变红）。
 - 构建与测试命令：`dotnet build MotionSimulator.sln`、`dotnet test MotionSimulator.sln --no-build`。
   `dotnet test -t:Rebuild` 不合法（MSB1008），需要重建时先 `dotnet build -t:Rebuild`。
-- 基线：**165 个测试全部通过**。本计划结束时 **208** 个（+43）。
+- 基线：**165 个测试全部通过**。本计划结束时 **209** 个（+44）。
 
 ## Review Focus
 
@@ -104,6 +104,16 @@ public void Judge_False_RecordsFirstReasonOnly()
 }
 
 [Fact]
+public void Judge_False_AfterPass_StillRecordsReason()
+{
+    var wp = new Workpiece("WP-1", 0);
+    wp.Judge(true, null);                        // 第一站通过
+    wp.Judge(false, "第二站 LCD 不亮");           // 后站才发现问题
+    Assert.Equal(WorkpieceState.Ng, wp.State);
+    Assert.Equal("第二站 LCD 不亮", wp.NgReason);  // 早先没写过原因，这里必须写
+}
+
+[Fact]
 public void Judge_True_DoesNotRevertNgToPass()
 {
     var wp = new Workpiece("WP-1", 0);
@@ -119,6 +129,19 @@ public void Scrap_OverridesAnyState()
     wp.Judge(true, null);
     wp.Scrap("外观不良");
     Assert.Equal(WorkpieceState.Scrapped, wp.State);
+
+    // 作废是终态：之后再判通过或失败都不改变状态，也不写入 NgReason
+    wp.Judge(false, "作废后又报失败");
+    Assert.Equal(WorkpieceState.Scrapped, wp.State);
+    Assert.Null(wp.NgReason);
+    wp.Judge(true, null);
+    Assert.Equal(WorkpieceState.Scrapped, wp.State);
+
+    // 从 Ng 报废同样成立
+    var wp2 = new Workpiece("WP-2", 0);
+    wp2.Judge(false, "LCD 不亮");
+    wp2.Scrap("报废");
+    Assert.Equal(WorkpieceState.Scrapped, wp2.State);
 }
 
 [Fact]
@@ -126,10 +149,16 @@ public void RecordTest_AppendsWithoutChangingState()
 {
     var wp = new Workpiece("WP-1", 0);
     wp.RecordTest("LCD测试1", "LCD测试", true, "OK", 42);
-    Assert.Single(wp.Tests);
+    wp.RecordTest("LCD测试1", "亮点", false, "有亮点", 43);
+    Assert.Equal(2, wp.Tests.Count);
     Assert.Equal(WorkpieceState.Pending, wp.State);
+    Assert.Equal("LCD测试1", wp.Tests[0].Station);
     Assert.Equal("LCD测试", wp.Tests[0].Item);
+    Assert.True(wp.Tests[0].Pass);
+    Assert.Equal("OK", wp.Tests[0].Detail);
     Assert.Equal(42, wp.Tests[0].AtTick);
+    Assert.False(wp.Tests[1].Pass);
+    Assert.Equal(43, wp.Tests[1].AtTick);          // 追加顺序
 }
 
 [Fact]
@@ -174,8 +203,9 @@ namespace MotionSimulator.Core.Workpieces
         public Workpiece(string id, long createdTick) { ... }
         // 判定规则照 spec §5.1.1：
         //   Judge(true):  Pending → Pass，其余不变
-        //   Judge(false): 非 Scrapped → Ng，NgReason 只在原本为 Pending 时写入（只记首次）
-        //   Scrap:        任意 → Scrapped
+        //   Judge(false): 非 Scrapped 一律 → Ng；NgReason 为空时才写入（只记首次原因，
+        //                 「先通过、后站才发现问题」时同样要记上原因）
+        //   Scrap:        任意 → Scrapped，此后 Judge 一律无效果
         // RecordTest 只 _tests.Add(...)，不碰 State
     }
 }
@@ -186,7 +216,7 @@ namespace MotionSimulator.Core.Workpieces
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 171 个（原 165 + 6）。
+Expected: PASS — 172 个（原 165 + 7）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -358,7 +388,7 @@ Expected: FAIL — `WorkpieceTracker` 不存在（CS0246）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 181 个（171 + 10）。
+Expected: PASS — 182 个（172 + 10）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -515,7 +545,7 @@ Expected: FAIL — `StationContext` 没有这些成员，且构造函数不接�
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 190 个（181 + 9）。既有 165 个测试无一改动、全部仍通过。
+Expected: PASS — 191 个（182 + 9）。既有 165 个测试无一改动、全部仍通过。
 
 - [ ] **Step 5: 变异验证**
 
@@ -674,7 +704,7 @@ readonly Dictionary<int, List<PendingJob>> _jobs = new Dictionary<int, List<Pend
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 196 个（190 + 6）。
+Expected: PASS — 197 个（191 + 6）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -783,7 +813,7 @@ Expected: FAIL — `TickScheduler` 无 12 参构造、无 `Workpieces`（CS0246/
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 199 个（196 + 3）。
+Expected: PASS — 200 个（197 + 3）。
 
 - [ ] **Step 5: 提交**
 
@@ -880,7 +910,7 @@ Expected: FAIL — `TickRecord` 不接受第 8 个参数、`Workpieces` 不存�
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 203 个（199 + 4）。
+Expected: PASS — 204 个（200 + 4）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -1045,7 +1075,7 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 208 个（203 + 5）。
+Expected: PASS — 209 个（204 + 5）。
 
 - [ ] **Step 5: 提交**
 
@@ -1065,7 +1095,7 @@ git commit -m "feat: 场景运行器暴露工件追踪器，回原清空位置�
 - [ ] **Step 1: 改 `AGENTS.md`**
 
 - §4 目录树：`Stations/` 之后加一行 `│   │   ├── Workpieces/  Workpiece, WorkpieceTracker`。
-- §5.2 基线：`156 个测试` → **208**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
+- §5.2 基线：`156 个测试` → **209**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
 - §6 设计文档表：加一行 `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md | 跨工站流水与工件追踪：Workpiece、位置表、在检队列、B11–B20`。
 
 - [ ] **Step 2: 改基线 spec §4.3**
@@ -1092,7 +1122,7 @@ git commit -m "docs: 同步工件追踪的目录与测试基线"
 ## 完成标准
 
 - `dotnet build MotionSimulator.sln` → 0 warning / 0 error。
-- `dotnet test MotionSimulator.sln --no-build` → 208 个全部通过（原 165 + 43）。
+- `dotnet test MotionSimulator.sln --no-build` → 209 个全部通过（原 165 + 44）。
 - `ArchitectureTests` 全绿（Core 引用白名单未被破坏）。
 - 8 个任务各自有独立的提交，历史可逐任务回退。
 
