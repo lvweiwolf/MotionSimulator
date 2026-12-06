@@ -4,6 +4,7 @@ using MotionSimulator.Core.Alarms;
 using MotionSimulator.Core.Io;
 using MotionSimulator.Core.Machine;
 using MotionSimulator.Core.Stations;
+using MotionSimulator.Core.Workpieces;
 using MotionSimulator.Simulation;
 using Xunit;
 
@@ -15,6 +16,18 @@ public class EndToEndTests
         r.AddStation(new DummyStation(StationId.Pick, 1, INPUT.启动, OUTPUT.启动按钮灯));
         r.AddStation(new DummyStation(StationId.LcdBelt1, 2, INPUT.启动, OUTPUT.LCD测试1_1光源开启));
         r.Build();
+        return r;
+    }
+
+    static ScenarioRunner NewPipeline(out PipelineUpstream up, out PipelineDownstream down)
+    {
+        up = new PipelineUpstream();
+        down = new PipelineDownstream();
+        var r = new ScenarioRunner();
+        r.AddStation(up);
+        r.AddStation(down);
+        r.Build();
+        r.Home();      // Idle → Homing → Ready，同时清空位置表
         return r;
     }
 
@@ -170,6 +183,112 @@ public class EndToEndTests
         // 空工站集会让回原完成判据空真，整机第一拍就以"全部已回原"的假象进入待启动。
         var r = new ScenarioRunner(20);
         Assert.Throws<InvalidOperationException>(() => r.Build());
+    }
+
+    [Fact]
+    public void Pipeline_UpstreamReleasesBeforeVerdict_DownstreamSeesLateNg()
+    {
+        var r = NewPipeline(out var up, out var down);
+        r.Start();
+        var wp = r.Workpieces.Create("WP-1", 0);
+        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp);
+
+        int guard = 0;
+        while (up.Handed == null && guard++ < 20) r.Step();
+
+        Assert.Same(wp, up.Handed);                     // 已移交
+        Assert.Same(wp, down.Seen);                     // 下游拿到同一实例（B11）
+        Assert.Equal(WorkpieceState.Pending, down.Seen.State);
+
+        wp.Judge(false, "LCD 不亮");                     // 结论此刻才回来（B12）
+        r.Step();
+        Assert.Equal(WorkpieceState.Ng, down.Seen.State);
+    }
+
+    [Fact]
+    public void Pipeline_DownstreamOccupied_UpstreamNeverReleases()
+    {
+        var r = NewPipeline(out var up, out _);
+        r.Start();
+        r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("BLOCK", 0));
+        var wp = r.Workpieces.Create("WP-1", 0);
+        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp);
+
+        for (int i = 0; i < 20; i++) r.Step();
+
+        Assert.Null(up.Handed);
+        Assert.True(r.Workpieces.TryGet(StationId.LcdBelt1, 0, out var still));
+        Assert.Same(wp, still);                         // B14：上游槽位不变
+    }
+
+    [Fact]
+    public void Alarm_DoesNotClearWorkpieceTable()
+    {
+        var r = NewPipeline(out _, out _);
+        var wp = r.Workpieces.Create("WP-1", 0);
+        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp);
+
+        r.Alarms.Raise(TestAlarm(StationId.LcdBelt1, 0, 0));   // 复用本文件既有辅助
+
+        Assert.Single(r.Workpieces.Active);             // B17
+        Assert.Same(wp, r.Workpieces.Active[0]);
+    }
+
+    [Fact]
+    public void Home_ClearsWorkpieceTable()
+    {
+        var r = NewPipeline(out _, out _);
+        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, r.Workpieces.Create("WP-1", 0));
+        Assert.Single(r.Workpieces.Active);
+
+        r.Home();                                       // Ready → Homing → Ready
+        Assert.Empty(r.Workpieces.Active);              // B16
+        Assert.Null(r.Workpieces.Find("WP-1"));
+    }
+
+    [Fact]
+    public void Recorder_FlattensWorkpiecesInStationOrder()
+    {
+        var r = NewPipeline(out _, out _);
+        r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0));
+        r.Step();
+
+        var last = r.Recorder.Records[r.Recorder.Records.Count - 1];
+        Assert.Equal(2, last.Workpieces.Length);        // 两站 × 各 1 道
+        Assert.Equal("", last.Workpieces[0]);           // 上游空
+        Assert.Equal("A", last.Workpieces[1]);          // 下游有
+    }
+
+    sealed class PipelineUpstream : StepStationBase
+    {
+        public PipelineUpstream() : base(StationId.LcdBelt1, 1) { }
+        public Workpiece Handed;
+        protected override void OnHomeReset(StationContext ctx) { SetHomeDone(true); }
+        protected override void OnTick(StationContext ctx)
+        {
+            switch (Lanes[0].Step)
+            {
+                case 0:
+                    if (ctx.Workpiece(0) != null) Goto(0, 10);
+                    break;
+                case 10:
+                    var wp = ctx.Workpiece(0);
+                    if (wp != null && ctx.TryTransfer(0, StationId.LcdBelt2, 0))
+                    {
+                        Handed = wp;
+                        Goto(0, 0);
+                    }
+                    break;
+            }
+        }
+    }
+
+    sealed class PipelineDownstream : StepStationBase
+    {
+        public PipelineDownstream() : base(StationId.LcdBelt2, 1) { }
+        public Workpiece Seen;
+        protected override void OnHomeReset(StationContext ctx) { SetHomeDone(true); }
+        protected override void OnTick(StationContext ctx) { Seen = ctx.Workpiece(0); }
     }
 
     sealed class DelayedHomeStation : StepStationBase

@@ -7,6 +7,7 @@ using MotionSimulator.Core.Logging;
 using MotionSimulator.Core.Machine;
 using MotionSimulator.Core.Scheduling;
 using MotionSimulator.Core.Stations;
+using MotionSimulator.Core.Workpieces;
 
 namespace MotionSimulator.Simulation
 {
@@ -74,6 +75,12 @@ namespace MotionSimulator.Simulation
 
         public TickRecorder Recorder { get; private set; }
 
+        /// <summary>
+        /// 场景内的工件位置表。<see cref="Build"/> 时创建并交给调度器，调度器据此登记各工站流道数；
+        /// 回原时清空。构建前为 null。
+        /// </summary>
+        public WorkpieceTracker Workpieces { get; private set; }
+
         public int TickMs
         {
             get { return _tickMs; }
@@ -104,8 +111,10 @@ namespace MotionSimulator.Simulation
                 throw new InvalidOperationException(
                     "至少要有一个工站：空集合会让回原完成判据空真，整机第一拍就以“全部已回原”的假象进入待启动。");
 
+            // 先建位置表再建调度器：调度器构造时要往表里登记各工站流道数；反过来 Init 的 ctx 里会没有表。
+            Workpieces = new WorkpieceTracker();
             Scheduler = new TickScheduler(_stations.ToArray(), Io, Motion, Vision, Device, Clock, Machine, Alarms,
-                _tickMs, _log, Safety);
+                _tickMs, _log, Safety, Workpieces);
 
             for (int i = 0; i < _stations.Count; i++)
                 _stations[i].Init(NewContext(_stations[i]));
@@ -144,6 +153,9 @@ namespace MotionSimulator.Simulation
 
             for (int i = 0; i < _stations.Count; i++)
                 _stations[i].HomeReset(NewContext(_stations[i]));
+
+            // 回原即作废所有在制位置：位置表若留着旧槽位，运行后会读到已经下机的工件。
+            Workpieces.Clear();
 
             for (int i = 0; i < maxTicks && Machine.Current == MachineState.Homing; i++)
                 Step();
@@ -217,8 +229,10 @@ namespace MotionSimulator.Simulation
 
         StationContext NewContext(IStation station)
         {
+            // 末参补工件追踪器：Init / HomeReset / OnResume 与 tick 的 ctx 必须接同一张表，
+            // 否则工站在生命周期钩子里调工件 API 会抛 InvalidOperationException。
             return new StationContext(station.Id, (long)Math.Round(Clock.Now.TotalMilliseconds / _tickMs), Clock.Now,
-                _tickMs, Io, Motion, Vision, Device, Alarms, _log);
+                _tickMs, Io, Motion, Vision, Device, Alarms, _log, Workpieces);
         }
 
         void RequireBuilt()
