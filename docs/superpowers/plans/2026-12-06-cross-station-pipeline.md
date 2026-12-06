@@ -731,7 +731,42 @@ public void Scheduler_NullTracker_WorkpiecesIsNull()
 }
 ```
 
-`NewScheduler(WorkpieceTracker t)` 复刻 `SchedulerTests.cs` 里既有构造方式（`VirtualClock` + `SimulatedIoBus` + `MachinePhaseMachine` + `AlarmCenter` + 一个 `DummyStation`），末尾把 `t` 作为第 12 个实参传入。
+`NewScheduler(WorkpieceTracker t)` 复用 `SchedulerTests.cs` 的构造形态（`VirtualClock` + `SimulatedIoBus` + `SimulatedMotionSystem`/`ScriptedVision`/`ScriptedDeviceChannel` + `MachinePhaseMachine` + `AlarmCenter`，`tickMs` 取 20），只放一个 1 流道的 `NgBelt` 站，`t` 作为**第 10 个**实参（末尾）传入：
+
+```csharp
+sealed class TrackerProbeStation : IStation
+{
+    public TrackerProbeStation(StationId id, int lanes)
+    {
+        Id = id;
+        LaneCount = lanes;
+        Lanes = new LaneState[lanes];
+        for (int i = 0; i < lanes; i++) Lanes[i] = new LaneState();
+    }
+    public StationId Id { get; }
+    public int LaneCount { get; }
+    public string DisplayName { get { return Id.ToString(); } }
+    public LaneState[] Lanes { get; }
+    public bool IsHomeDone { get { return true; } }
+    public void Init(StationContext ctx) { }
+    public void HomeReset(StationContext ctx) { }
+    public void Tick(StationContext ctx) { }
+    public void OnFault(StationContext ctx) { }
+    public void OnResume(StationContext ctx) { }
+}
+
+static TickScheduler NewScheduler(WorkpieceTracker t)
+{
+    var c = new VirtualClock();
+    var m = new MachinePhaseMachine();
+    m.TryTransition(MachineState.Homing, out _);   // 只有 Homing/Running 才跑工站
+    return new TickScheduler(new IStation[] { new TrackerProbeStation(StationId.NgBelt, 1) },
+        new SimulatedIoBus(new WiringMap()), new SimulatedMotionSystem(c),
+        new ScriptedVision(c), new ScriptedDeviceChannel(c), c, m, new AlarmCenter(), 20, t);
+}
+```
+
+现有 `TickScheduler` 构造是 **9 个参数**（`stations, io, motion, vision, device, clock, machine, alarms, tickMs`），新参数追加在 `tickMs` 之后。只放一个站，`CamBelt` 才不会被注册，`NgBelt` 只有 0 号流道。
 
 - [ ] **Step 2: 跑测试确认变红**
 
@@ -740,7 +775,7 @@ Expected: FAIL — `TickScheduler` 无 12 参构造、无 `Workpieces`（CS0246/
 
 - [ ] **Step 3: 实现**
 
-- 字段 `readonly WorkpieceTracker _workpieces;`；构造函数在 `safety` 之后加 `WorkpieceTracker workpieces = null`。
+- 字段 `readonly WorkpieceTracker _workpieces;`；构造函数末尾（`int tickMs` 之后）加 `WorkpieceTracker workpieces = null`。
 - 构造体内：`_workpieces = workpieces; if (workpieces != null) foreach (var s in _stations) workpieces.RegisterStation(s.Id, s.LaneCount);`
 - 属性 `public WorkpieceTracker Workpieces { get { return _workpieces; } }`。
 - 找到构造 `StationContext` 的位置，末参补 `_workpieces`。
@@ -773,7 +808,6 @@ git commit -m "feat: TickScheduler 持有工件追踪器并透传给每拍上下
   - `TickRecorder.Capture(long, TimeSpan, string, int[], bool[], bool[], string[], string[] workpieces = null)`
   - `TickRecorder.Capture(TickResult, int[], bool[], bool[], string[], string[] workpieces = null)`
   - `TickRecorder.Capture(TickScheduler, IIoBus, AlarmCenter, int)` 内部自行取快照，签名不变
-  - `TickRecorder.Capture(TickRecord record)`（新增重载，供手工注入与测试）
   - `ReplayPlayer.Matches` 比较 `Workpieces`
 
 - [ ] **Step 1: 写失败测试**
@@ -785,8 +819,8 @@ git commit -m "feat: TickScheduler 持有工件追踪器并透传给每拍上下
 public void TickRecord_SerializesWorkpieces_BetweenStepsAndInputs()
 {
     var r = new TickRecorder();
-    r.Capture(new TickRecord(1, TimeSpan.FromMilliseconds(20), "Running",
-        new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "", "WP-1" }));
+    r.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+        new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "", "WP-1" });
     var line = r.ToJsonLines();
     int atSteps = line.IndexOf("\"steps\"", StringComparison.Ordinal);
     int atWp = line.IndexOf("\"wp\"", StringComparison.Ordinal);
@@ -837,7 +871,7 @@ Expected: FAIL — `TickRecord` 不接受第 8 个参数、`Workpieces` 不存�
 - [ ] **Step 3: 实现**
 
 - `TickRecord`：加字段与属性；构造 `workpieces == null ? new string[0] : (string[])workpieces.Clone()`。
-- `TickRecorder`：两个 `Capture` 重载各加尾部可选参数并透传；新增 `public void Capture(TickRecord record)`。
+- `TickRecorder`：两个 `Capture` 重载各加尾部可选参数并透传（`Capture(TickScheduler, IIoBus, AlarmCenter, int)` 内部调用时把取到的数组传下去）。
 - `ToJsonLines`：在 `"steps"` 之后、`"inputs"` 之前追加 `sb.Append(",\"wp\":"); AppendStrings(sb, r.Workpieces);`。
 - `FromJsonLines`：按 `"wp"` 键解析字符串数组；整行没有该键时留空数组。解析用与现有 `"alarms"` 相同的 `AppendStrings`/扫描风格，不引入 JSON 库。
 - `ReplayPlayer.Matches`：把 `SameStrings(a.Workpieces, b.Workpieces)` 并入现有 `if (!SameInts(...) || ...)` 条件。
