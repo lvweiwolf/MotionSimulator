@@ -81,7 +81,7 @@ namespace MotionSimulator.Core.Workpieces
             // 若允许上机，同一 ID 会有两个实例在线，ID 唯一性与位置事实源都会失效。
             Workpiece known;
             if (!_byId.TryGetValue(wp.Id, out known) || !ReferenceEquals(known, wp))
-                return false;
+                throw new ArgumentException("工件不是本 tracker 创建的实例：请先调用 Create 取得实例再上机。", nameof(wp));
 
             _slots.Add(slot, wp);
             _placement.Add(wp, slot);

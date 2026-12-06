@@ -166,12 +166,11 @@ namespace MotionSimulator.Core.Stations
             if (!tracker.TryRemove(_id, lane, out wp))
                 return false;
 
-            if (tracker.TryPlace(to, toLane, wp))
-                return true;
-
-            // 目标放置失败必须放回原位，否则工件凭空消失。
-            tracker.TryPlace(_id, lane, wp);
-            return false;
+            // 走到这里目标必空、wp 必为本 tracker 实例，TryPlace 只可能成功。
+            // 用 fail-fast 暴露这个不变式：将来 TryPlace 加前置条件时，宁可当场炸也不静默丢件。
+            if (!tracker.TryPlace(to, toLane, wp))
+                throw new InvalidOperationException("跨站移交失败：工件 " + wp.Id + " 已从源槽位摘除，目标放置却失败。");
+            return true;
         }
 
         /// <summary>把工件从本工站流道取下（下线）；空槽返回 false。</summary>

@@ -203,18 +203,26 @@ public class WorkpieceTrackerTests
     }
 
     [Fact]
-    public void TryPlace_ForeignWorkpiece_ReturnsFalse()
+    public void TryPlace_ForeignWorkpiece_Throws()
     {
+        // 外部实例是编程错误（绕过了 tracker 的 ID 唯一性），在放置点直接拒绝，而不是静默返回 false。
         var t = NewTracker();
         var foreign = new Workpiece("X", 0);                     // 不是本 tracker 造的
-        Assert.False(t.TryPlace(StationId.LcdBelt1, 0, foreign));
+        Assert.Throws<ArgumentException>(() => t.TryPlace(StationId.LcdBelt1, 0, foreign));
         Assert.Empty(t.Active);
 
         // 同一个 ID 也不能用另一个实例顶替，否则 ID 唯一性会被绕过
         var real = t.Create("Y", 0);
         Assert.True(t.TryPlace(StationId.LcdBelt1, 0, real));
         t.TryRemove(StationId.LcdBelt1, 0, out _);
-        Assert.False(t.TryPlace(StationId.LcdBelt1, 0, new Workpiece("Y", 0)));
+        Assert.Throws<ArgumentException>(() => t.TryPlace(StationId.LcdBelt1, 0, new Workpiece("Y", 0)));
+    }
+
+    [Fact]
+    public void TryPlace_NullWorkpiece_Throws()
+    {
+        var t = NewTracker();
+        Assert.Throws<ArgumentNullException>(() => t.TryPlace(StationId.LcdBelt1, 0, null));
     }
 
     [Fact]

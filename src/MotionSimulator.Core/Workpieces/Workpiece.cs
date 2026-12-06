@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace MotionSimulator.Core.Workpieces
@@ -34,6 +35,8 @@ namespace MotionSimulator.Core.Workpieces
 
         public Workpiece(string id, long createdTick)
         {
+            if (string.IsNullOrEmpty(id))
+                throw new ArgumentException("工件 ID 不能为 null 或空。", nameof(id));
             Id = id;
             CreatedTick = createdTick;
             State = WorkpieceState.Pending;
@@ -44,8 +47,11 @@ namespace MotionSimulator.Core.Workpieces
         public string ProCode { get; private set; }
         public WorkpieceState State { get; private set; }
         public string NgReason { get; private set; }
+
+        /// <summary>报废原因；<see cref="Scrap"/> 写入，与 <see cref="NgReason"/> 分开保存。</summary>
+        public string ScrapReason { get; private set; }
         public long CreatedTick { get; private set; }
-        public IReadOnlyList<TestRecord> Tests { get { return _tests; } }
+        public IReadOnlyList<TestRecord> Tests { get { return _tests.AsReadOnly(); } }
 
         public void SetCode(string code)
         {
@@ -82,7 +88,8 @@ namespace MotionSimulator.Core.Workpieces
         public void Scrap(string reason)
         {
             // reason 不写入 NgReason：NgReason 只表示首次判 Ng 的原因（spec §5.1.1）。
-            // 废品原因保留参数、待将来记录，目前不落任何字段。
+            // 报废原因单独保存，供追溯查询；重复报废以最后一次原因为准。
+            ScrapReason = reason;
             State = WorkpieceState.Scrapped;
         }
     }

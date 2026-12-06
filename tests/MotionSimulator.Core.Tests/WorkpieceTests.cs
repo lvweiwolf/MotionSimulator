@@ -49,6 +49,29 @@ public class WorkpieceTests
     }
 
     [Fact]
+    public void Scrap_RecordsReason()
+    {
+        var wp = new Workpiece("WP-1", 0);
+        wp.Scrap("外观不良");
+        Assert.Equal("外观不良", wp.ScrapReason);
+    }
+
+    [Fact]
+    public void Ctor_RejectsNullOrEmptyId()
+    {
+        Assert.Throws<ArgumentException>(() => new Workpiece(null, 0));
+        Assert.Throws<ArgumentException>(() => new Workpiece("", 0));
+    }
+
+    [Fact]
+    public void Tests_IsReadOnly()
+    {
+        var wp = new Workpiece("WP-1", 0);
+        wp.RecordTest("S", "I", true, null, 0);
+        Assert.False(wp.Tests is List<TestRecord>);     // 不得暴露底层 List，否则只读契约可被 as 绕过
+    }
+
+    [Fact]
     public void Scrap_OverridesAnyState()
     {
         var wp = new Workpiece("WP-1", 0);
