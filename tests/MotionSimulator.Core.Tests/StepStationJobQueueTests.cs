@@ -12,10 +12,14 @@ public class StepStationJobQueueTests
     {
         public JobStation() : base(StationId.NgBelt, 2) { }
         public List<string> Fired = new List<string>();
+        public int SeenInHomeReset = -1;
+        public int Queued => QueuedJobCount(0);
         public void Track(int lane, Workpiece wp, Func<bool> done, Action<StationContext, Workpiece> cb)
             => TrackJob(lane, wp, done, cb);
         public int Drain(StationContext ctx, int lane) => DrainCompletedJobs(ctx, lane);
+        public void Discard() => DiscardPendingJobs();
         protected override void OnTick(StationContext ctx) { }
+        protected override void OnHomeReset(StationContext ctx) { SeenInHomeReset = QueuedJobCount(0); }
     }
 
     static StationContext NewContext(WorkpieceTracker t)
@@ -102,6 +106,28 @@ public class StepStationJobQueueTests
         s.Track(0, t.Create("A", 0), () => done, (c, w) => s.Fired.Add("A"));
         s.HomeReset(ctx);
         Assert.Empty(s.Fired);                 // 清队列不得触发任何回调
+        Assert.Equal(0, s.Drain(ctx, 0));
+        Assert.Empty(s.Fired);
+    }
+
+    [Fact]
+    public void HomeReset_HookSeesPendingJobs()
+    {
+        // 清空发生在 OnHomeReset 之后：钩子应能看到回原前的在检作业（spec §5.4.1 的统计诉求）。
+        var (s, ctx, t) = NewJobStation();
+        s.Track(0, t.Create("A", 0), () => false, (c, w) => { });
+        s.Track(0, t.Create("B", 0), () => false, (c, w) => { });
+        s.HomeReset(ctx);
+        Assert.Equal(2, s.SeenInHomeReset);
+    }
+
+    [Fact]
+    public void DiscardPendingJobs_ClearsWithoutCallback()
+    {
+        var (s, ctx, t) = NewJobStation();
+        var done = true;
+        s.Track(0, t.Create("A", 0), () => done, (c, w) => s.Fired.Add("A"));
+        s.Discard();
         Assert.Equal(0, s.Drain(ctx, 0));
         Assert.Empty(s.Fired);
     }

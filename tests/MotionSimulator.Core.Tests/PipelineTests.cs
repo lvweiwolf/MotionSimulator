@@ -98,6 +98,31 @@ public class PipelineTests
     }
 
     [Fact]
+    public void Home_DiscardsJobsTrackedDuringHoming()
+    {
+        // Homing 期间调度器仍推工站，工站可能在这时登记新的在检作业；回原结束必须一并作废（B16）。
+        var r = new ScenarioRunner(20);
+        var s = new HomingJobStation();
+        r.AddStation(s);
+        r.Build();
+        r.Home();
+        Assert.Equal(1, s.Tracked);
+        Assert.Equal(0, s.Queued);
+    }
+
+    [Fact]
+    public void Home_ClearsBeforeFirstHomingTick()
+    {
+        // 第一次清表发生在回原 tick 之前：HomeReset 里上件的工件不得活到第一拍。
+        var r = new ScenarioRunner(20);
+        var s = new HomeResetPlacingStation();
+        r.AddStation(s);
+        r.Build();
+        r.Home();
+        Assert.Null(s.SeenOnFirstTick);
+    }
+
+    [Fact]
     public void LifecycleHooks_SeeTheSameWorkpieceTable()
     {
         // Init / HomeReset / OnResume 的 ctx 与 tick 一样由 ScenarioRunner.NewContext 构造：
@@ -239,6 +264,45 @@ public class PipelineTests
             var wp = ctx.CreateWorkpiece("HOME-REPOP");
             ctx.TryPlace(0, wp);
             SetHomeDone(true);
+        }
+    }
+
+    /// <summary>回原期间登记在检作业的工站：验证回原结束后队列被清空（B16）。</summary>
+    sealed class HomingJobStation : StepStationBase
+    {
+        public HomingJobStation() : base(StationId.LcdBelt1, 1) { }
+        public int Tracked;
+        public int Queued => QueuedJobCount(0);
+        protected override void OnTick(StationContext ctx)
+        {
+            if (Tracked == 0)
+            {
+                TrackJob(0, ctx.CreateWorkpiece("HOME-JOB"), () => true, (c, w) => { });
+                Tracked++;
+            }
+            SetHomeDone(true);
+        }
+    }
+
+    /// <summary>在 HomeReset 里上件的工站：验证回原第一拍之前位置表已被清空（B16 的顺序）。</summary>
+    sealed class HomeResetPlacingStation : StepStationBase
+    {
+        public HomeResetPlacingStation() : base(StationId.LcdBelt1, 1) { }
+        public Workpiece SeenOnFirstTick;
+        bool _seen;
+        protected override void OnHomeReset(StationContext ctx)
+        {
+            var wp = ctx.CreateWorkpiece("HOME-RESET");
+            ctx.TryPlace(0, wp);
+            SetHomeDone(true);
+        }
+        protected override void OnTick(StationContext ctx)
+        {
+            if (!_seen)
+            {
+                _seen = true;
+                SeenOnFirstTick = ctx.Workpiece(0);
+            }
         }
     }
 }

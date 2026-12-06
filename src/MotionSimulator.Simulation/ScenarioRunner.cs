@@ -162,6 +162,12 @@ namespace MotionSimulator.Simulation
             // 第一次 Clear() 发生在回原 tick 之前，而 Homing 状态调度器仍在推工站——工站在回原 tick 里上件
             // 会在第一次清表之后写回。回原是整机复位动作，返回时在制信息一律作废，所以循环结束后必须再清一次。
             // 超时抛异常的那条路径也走到这里：表同样可能已被写回。
+            for (int i = 0; i < _stations.Count; i++)
+            {
+                var baseStation = _stations[i] as StepStationBase;
+                if (baseStation != null)
+                    baseStation.DiscardPendingJobs();
+            }
             Workpieces.Clear();
 
             if (Machine.Current != MachineState.Ready)

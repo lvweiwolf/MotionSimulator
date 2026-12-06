@@ -95,10 +95,26 @@ namespace MotionSimulator.Core.Stations
                 _historyCount[i] = 0;
                 _historyHead[i] = 0;
             }
-            // 回原即作废在检作业：队列清空且不触发任何回调，让超时/迟到的结果无处可发。
-            _jobs.Clear();
             SetHomeDone(false);
             OnHomeReset(ctx);
+            // 回原即作废在检作业：钩子先看到回原前的作业（可统计丢了几件），之后清空且不触发任何回调，
+            // 让超时/迟到的结果无处可发。
+            _jobs.Clear();
+        }
+
+        /// <summary>该流道当前登记的在检作业数。回原钩子里可用来统计丢了几件。</summary>
+        protected int QueuedJobCount(int lane)
+        {
+            CheckLane(lane);
+            List<PendingJob> queue;
+            return _jobs.TryGetValue(lane, out queue) ? queue.Count : 0;
+        }
+
+        /// <summary>丢弃全部在检作业，不触发任何回调。仅供回原收尾调用：
+        /// <see cref="HomeReset"/> 之后、回原 tick 循环期间工站仍被推，可能登记新的作业。</summary>
+        public void DiscardPendingJobs()
+        {
+            _jobs.Clear();
         }
 
         /// <summary>
