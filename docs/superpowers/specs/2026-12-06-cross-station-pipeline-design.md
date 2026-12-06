@@ -383,10 +383,11 @@ public string[] Workpieces { get; }   // 按「工站添加顺序 × 流道」�
 ### 6.1 回原（`HomeReset`）
 
 - 各工站 `StepStationBase.HomeReset` 清空本站在检队列。
-- 位置表由 `TickScheduler` 在全部工站 `HomeReset` 之后清空（`WorkpieceTracker.Clear()`）。
-- **注意**：当前 `HomeReset` 只在 `ScenarioRunner.Build()`（`src/MotionSimulator.Simulation/ScenarioRunner.cs:146`）
-  初始化时调用一次，运行期回原流程尚未实现（`AGENTS.md` §8 已列为缺口）。
-  将来接上运行期回原时，清理动作直接复用同一处，不要在各工站里再写一遍。
+- 位置表在 `ScenarioRunner.Home()` 里、全部工站 `HomeReset` 之后清空：
+  `src/MotionSimulator.Simulation/ScenarioRunner.cs:146` 那次循环结束后加一句 `Workpieces.Clear()`。
+- **注意**：Core 里没有运行期回原流程——`HomeReset` 只由 `ScenarioRunner.Home()` 驱动，
+  调度器本身不发起回原（`AGENTS.md` §8 已把「运行期回原」列为缺口）。
+  将来 Core 侧接上运行期回原时，位置表清理必须落在同一个入口，不要在各工站里分别写。
 - **依据**：回原是「全部工站回原点」，物理上机器内不应再有料；残留工件说明来料异常，
   应在回原前置条件里检查，而不是让位置表带着脏数据进入下一轮。
 
@@ -454,28 +455,52 @@ B11–B20 与基线 spec 的 B1–B10 并列，不替代后者。
 - `Active` 按 `(StationId, lane)` 升序
 - `Clear` 清空位置表与 ID 索引
 
-**工件判定**（4 例）
+**工件判定**（6 例）
 - `Judge(true)` 从 `Pending` → `Pass`
 - `Judge(false)` 从任意非 `Scrapped` → `Ng`，`NgReason` 只记首次
 - `Judge(true)` 在 `Ng` 之后不回到 `Pass`
 - `Scrap` 从任意状态 → `Scrapped`
+- `RecordTest` 追加记录且不改变 `State`
+- `SetCode` / `SetProCode` 可读回
 
-**站间移交**（4 例）
+**站间移交与上下文方法**（9 例）
 - `TryTransfer` 成功后上游空、下游有，且 `ReferenceEquals`（B11）
 - 下游占用返回 `false`，两侧都不变（B14）
 - 目标站为自身抛 `ArgumentException`
 - 空槽 `TryTransfer` 返回 `false`
+- `CreateWorkpiece` 记录当前 `TickCount`
+- `TryPlace` 后 `Workpiece(lane)` 读回同一实例
+- `TryLeave` 移出槽位、工件仍可 `Find`
+- `Workpiece` 空槽返回 `null`
+- 未接 tracker 时五个方法抛 `InvalidOperationException`
 
-**异步检测**（3 例）
-- `TryTransfer` 后写结果，下游读到 `Ng`（B12）
+**在检作业队列**（6 例）
+- 未完成时 `Drain` 返回 0
+- 完成后回调拿到同一工件实例
 - 三个 job 乱序完成，回调按发起顺序（B15）
-- `HomeReset` 清空在检队列（B16）
+- `Drain` 按流道隔离
+- `HomeReset` 清空队列且旧回调不再触发
+- `OnFault` 保留队列
 
-**录制**（2 例）
+**录制**（5 例）
 - 录制含 `"wp"` 字段且展平顺序与 `Steps` 一致
+- `"wp"` 位于 `"steps"` 与 `"inputs"` 之间
 - 无 `"wp"` 的旧 JSON 解析为全空数组（B19）
+- 工件不同 → 不匹配
+- 两数组长度不同 → 不匹配且不抛异常
 
-**合计约 23 例**，测试总数从 165 增至约 188。
+**调度器接线**（3 例）
+- 构造时为每个工站注册 `(Id, LaneCount)`
+- `Workpieces` 属性返回传入的同一实例
+- 不传 tracker 时 `Workpieces` 为 `null`
+
+**端到端**（4 例）
+- 上游不等结果放行，下游读到迟到结论（B12）
+- 下游长期占用，上游始终不移交
+- 中途报警后 `Active` 内容不变（B17）
+- `ScenarioRunner.Home()` 后 `Active` 为空（B16）
+
+**合计 43 例**，测试总数从 165 增至 **208**。
 
 ### 8.2 变异验证
 
@@ -495,7 +520,7 @@ B11–B20 与基线 spec 的 B1–B10 并列，不替代后者。
 
 ### 8.3 文档同步
 
-- `AGENTS.md` §4 目录结构增加 `Workpieces/`；测试数 165 → 约 188。
+- `AGENTS.md` §4 目录结构增加 `Workpieces/`；测试数 165 → 208。
 - 基线 spec §4.3 的「不塞进 `LaneState`」决定需要补注：**工件本身由 `WorkpieceTracker` 承载，
   `LaneState` 仍不含工件字段**，两者不冲突。
 
