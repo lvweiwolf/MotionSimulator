@@ -22,7 +22,7 @@
 - 每个任务先写失败测试、跑红、再实现、跑绿；实现后做一次变异验证（改坏实现，测试必须变红）。
 - 构建与测试命令：`dotnet build MotionSimulator.sln`、`dotnet test MotionSimulator.sln --no-build`。
   `dotnet test -t:Rebuild` 不合法（MSB1008），需要重建时先 `dotnet build -t:Rebuild`。
-- 基线：**165 个测试全部通过**。本计划结束时 **221** 个（+56）。
+- 基线：**165 个测试全部通过**。本计划结束时 **224** 个（+59）。
 
 ## Review Focus
 
@@ -1186,7 +1186,7 @@ public void Alarm_DoesNotClearWorkpieceTable()
     var wp = r.Workpieces.Create("WP-1", 0);
     r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp);
 
-    r.Alarms.Raise(new AlarmRecord { Message = "测试报警", Lane = 0 });
+    r.Alarms.Raise(TestAlarm(StationId.LcdBelt1, 0, 0));   // 复用本文件既有辅助
 
     Assert.Single(r.Workpieces.Active);             // B17
     Assert.Same(wp, r.Workpieces.Active[0]);
@@ -1225,14 +1225,15 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 
 - [ ] **Step 3: 实现**
 
-- `Build()` 里创建 `Workpieces = new WorkpieceTracker();` 并作为第 12 个实参传给 `TickScheduler` 构造（以现有 `Build()` 的局部变量顺序为准，先建 tracker 再建 scheduler）。
-- `Home()`：在 `for (int i = 0; i < _stations.Count; i++) _stations[i].HomeReset(NewContext(_stations[i]));` 循环**之后**加 `Workpieces.Clear();`。
-- 属性 `public WorkpieceTracker Workpieces { get; private set; }`。
+- `Build()`：在 `new TickScheduler(...)` **之前**加 `Workpieces = new WorkpieceTracker();`，并把 `Workpieces` 作为第 12 个实参传下去（`_tickMs, _log, Safety, Workpieces`）。
+- **`NewContext(IStation)`（约 `:218-221`）的 `new StationContext(...)` 末参补 `Workpieces`** —— 这是本任务最容易漏的一条。`NewContext` 同时给 `Init`（`Build` 里）、`HomeReset`（`Home` 里）、`OnResume`（`ResumeAll` 里）供 ctx；只改 `TickScheduler.NewContext` 的话，tick 的 ctx 有 tracker 而三条生命周期钩子的 ctx 没有，工站在钩子里调工件 API 会抛 `InvalidOperationException`。顺序必须是：先建 `Workpieces`、再建 `TickScheduler`、最后 `Init`。
+- `Home()`：在 `for (int i = 0; i < _stations.Count; i++) _stations[i].HomeReset(NewContext(_stations[i]));` 循环**之后**、`for (int i = 0; i < maxTicks && ...) Step();` 循环**之前**加 `Workpieces.Clear();`。
+- 属性 `public WorkpieceTracker Workpieces { get; private set; }`；`ScenarioRunner.cs` 顶部补 `using MotionSimulator.Core.Workpieces;`。
 
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 221 个（216 + 5）。
+Expected: PASS — 224 个（219 + 5）。
 
 - [ ] **Step 5: 提交**
 
@@ -1252,7 +1253,7 @@ git commit -m "feat: 场景运行器暴露工件追踪器，回原清空位置�
 - [ ] **Step 1: 改 `AGENTS.md`**
 
 - §4 目录树：`Stations/` 之后加一行 `│   │   ├── Workpieces/  Workpiece, WorkpieceTracker`。
-- §5.2 基线：`165 个测试` → **221**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
+- §5.2 基线：`165 个测试` → **224**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
 - §6 设计文档表：加一行 `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md | 跨工站流水与工件追踪：Workpiece、位置表、在检队列、B11–B20`。
 
 - [ ] **Step 2: 改基线 spec §4.3**
@@ -1279,7 +1280,7 @@ git commit -m "docs: 同步工件追踪的目录与测试基线"
 ## 完成标准
 
 - `dotnet build MotionSimulator.sln` → 0 warning / 0 error。
-- `dotnet test MotionSimulator.sln --no-build` → 221 个全部通过（原 165 + 56）。
+- `dotnet test MotionSimulator.sln --no-build` → 224 个全部通过（原 165 + 59）。
 - `ArchitectureTests` 全绿（Core 引用白名单未被破坏）。
 - 8 个任务各自有独立的提交，历史可逐任务回退。
 
