@@ -423,6 +423,9 @@ public sealed class LaneState
 拆成两个独立 `IStation` 会让"两条流道共享一个气缸"这类耦合无处安放。
 保持"一个工站 = 一个文件 = 一个 `Tick`"与遗留 1:1 对应，迁移时最容易对照。
 
+> **2026-12-06 补注**：工件本身由 `Core/Workpieces/WorkpieceTracker` 承载，`LaneState` 仍不含工件字段，
+> 本条结论不变。跨工站流水的设计与契约见 `2026-12-06-cross-station-pipeline-design.md`。
+
 `StationContext` 是工站**唯一**的能力入口：
 
 ```csharp
