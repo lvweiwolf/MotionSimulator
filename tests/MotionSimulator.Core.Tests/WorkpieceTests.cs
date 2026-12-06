@@ -202,4 +202,117 @@ public class WorkpieceTrackerTests
         Assert.Empty(t.Active);
         Assert.Null(t.Find("A"));
     }
+
+    [Fact]
+    public void TryLocate_Placed_ReturnsStationAndLane()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0);
+        t.TryPlace(StationId.BlackBelt, 1, a);
+        Assert.True(t.TryLocate("A", out var station, out var lane));
+        Assert.Equal(StationId.BlackBelt, station);
+        Assert.Equal(1, lane);
+    }
+
+    [Fact]
+    public void TryGetAndTryRemove_ValidateStationAndLane()
+    {
+        var t = NewTracker();
+        Assert.Throws<ArgumentException>(() => t.TryGet(StationId.CamBelt, 0, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => t.TryGet(StationId.LcdBelt1, 5, out _));
+        Assert.Throws<ArgumentException>(() => t.TryRemove(StationId.CamBelt, 0, out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => t.TryRemove(StationId.LcdBelt1, 5, out _));
+    }
+
+    [Fact]
+    public void TryRemove_EmptySlot_ReturnsFalse()
+    {
+        var t = NewTracker();
+        Assert.False(t.TryRemove(StationId.LcdBelt1, 0, out var got));
+        Assert.Null(got);
+    }
+
+    [Fact]
+    public void Clear_KeepsStationRegistration()
+    {
+        var t = NewTracker();
+        t.Clear();
+        Assert.Throws<ArgumentException>(
+            () => t.TryPlace(StationId.CamBelt, 0, t.Create("X", 0)));   // 回原不清注册表
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => t.TryPlace(StationId.LcdBelt1, 5, t.Create("Y", 0)));
+    }
+
+    [Fact]
+    public void Clear_DropsReverseIndex()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0);
+        t.TryPlace(StationId.LcdBelt1, 0, a);
+        t.Clear();
+        // Clear 后旧工件作废（_byId 已清），重新 Create 一个同 ID 的新工件必须能上机，
+        // 说明 _placement 没有把旧引用扣住。
+        var a2 = t.Create("A", 0);
+        Assert.True(t.TryPlace(StationId.LcdBelt1, 0, a2));
+    }
+
+    [Fact]
+    public void Active_OrdersByLaneWithinSameStation()
+    {
+        var t = NewTracker();
+        var low = t.Create("LOW", 0); var high = t.Create("HIGH", 0);
+        t.TryPlace(StationId.LcdBelt1, 1, high);      // 先放高流道
+        t.TryPlace(StationId.LcdBelt1, 0, low);       // 后放低流道
+        Assert.Equal(new[] { "LOW", "HIGH" }, t.Active.Select(x => x.Id).ToArray());
+    }
+
+    [Fact]
+    public void TryPlace_Failed_DoesNotRecordPlacement()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0); var b = t.Create("B", 0);
+        t.TryPlace(StationId.LcdBelt1, 0, a);
+        Assert.False(t.TryPlace(StationId.LcdBelt1, 0, b));      // 目标被占
+        Assert.False(t.TryLocate("B", out _, out _));            // 失败不得留下反向索引
+        Assert.Single(t.Active);
+    }
+
+    [Fact]
+    public void TryPlace_AlreadyPlacedToOccupiedSlot_KeepsOriginalPlacement()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0); var b = t.Create("B", 0);
+        t.TryPlace(StationId.LcdBelt1, 0, a);
+        t.TryPlace(StationId.BlackBelt, 0, b);
+        Assert.False(t.TryPlace(StationId.BlackBelt, 0, a));     // a 想挪过去，目标被占
+        Assert.True(t.TryGet(StationId.LcdBelt1, 0, out var still));
+        Assert.Same(a, still);                                   // 原槽位不变
+        Assert.True(t.TryLocate("A", out var st, out var ln));
+        Assert.Equal(StationId.LcdBelt1, st);                    // 反向索引仍指原处
+        Assert.Equal(0, ln);
+    }
+
+    [Fact]
+    public void TryPlace_ForeignWorkpiece_ReturnsFalse()
+    {
+        var t = NewTracker();
+        var foreign = new Workpiece("X", 0);                     // 不是本 tracker 造的
+        Assert.False(t.TryPlace(StationId.LcdBelt1, 0, foreign));
+        Assert.Empty(t.Active);
+
+        // 同一个 ID 也不能用另一个实例顶替，否则 ID 唯一性会被绕过
+        var real = t.Create("Y", 0);
+        Assert.True(t.TryPlace(StationId.LcdBelt1, 0, real));
+        t.TryRemove(StationId.LcdBelt1, 0, out _);
+        Assert.False(t.TryPlace(StationId.LcdBelt1, 0, new Workpiece("Y", 0)));
+    }
+
+    [Fact]
+    public void RegisterStation_RejectsDuplicateAndNonPositiveLaneCount()
+    {
+        var t = NewTracker();
+        Assert.Throws<ArgumentException>(() => t.RegisterStation(StationId.LcdBelt1, 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => t.RegisterStation(StationId.Pick, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => t.RegisterStation(StationId.Pick, -1));
+    }
 }

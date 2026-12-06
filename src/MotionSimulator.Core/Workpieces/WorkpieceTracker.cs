@@ -77,6 +77,12 @@ namespace MotionSimulator.Core.Workpieces
             if (_placement.ContainsKey(wp))
                 return false;
 
+            // 只接受本 tracker 创建的实例：外部 new 出来的工件（哪怕 ID 相同）
+            // 若允许上机，同一 ID 会有两个实例在线，ID 唯一性与位置事实源都会失效。
+            Workpiece known;
+            if (!_byId.TryGetValue(wp.Id, out known) || !ReferenceEquals(known, wp))
+                return false;
+
             _slots.Add(slot, wp);
             _placement.Add(wp, slot);
             return true;
