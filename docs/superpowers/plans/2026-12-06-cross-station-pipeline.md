@@ -22,7 +22,7 @@
 - 每个任务先写失败测试、跑红、再实现、跑绿；实现后做一次变异验证（改坏实现，测试必须变红）。
 - 构建与测试命令：`dotnet build MotionSimulator.sln`、`dotnet test MotionSimulator.sln --no-build`。
   `dotnet test -t:Rebuild` 不合法（MSB1008），需要重建时先 `dotnet build -t:Rebuild`。
-- 基线：**165 个测试全部通过**。本计划结束时 **219** 个（+54）。
+- 基线：**165 个测试全部通过**。本计划结束时 **220** 个（+55）。
 
 ## Review Focus
 
@@ -638,6 +638,20 @@ public void NoTracker_AnyWorkpieceCall_ThrowsInvalidOperation()
     Assert.Throws<InvalidOperationException>(() => ctx.CreateWorkpiece("X"));
     Assert.Throws<InvalidOperationException>(() => ctx.TryPlace(0, null));
 }
+
+[Fact]
+public void TryTransfer_IllegalTarget_ThrowsBeforeTouchingSource()
+{
+    var (ctx, _, _) = New(StationId.LcdBelt1, 2);
+    var wp = ctx.CreateWorkpiece("WP-1");
+    ctx.TryPlace(0, wp);
+
+    // 目标站未注册 / 目标流道越界：必须在动源槽位之前就抛出来，否则工件凭空消失
+    Assert.Throws<ArgumentException>(() => ctx.TryTransfer(0, StationId.CamBelt, 0));
+    Assert.Throws<ArgumentOutOfRangeException>(() => ctx.TryTransfer(0, StationId.LcdBelt2, 9));
+
+    Assert.Same(wp, ctx.Workpiece(0));                          // 仍在原位
+}
 ```
 
 - [ ] **Step 2: 跑测试确认变红**
@@ -651,14 +665,18 @@ Expected: FAIL — `StationContext` 没有这些成员，且构造函数不接�
 - 私有辅助 `WorkpieceTracker Tracker()`：为 `null` 时抛 `InvalidOperationException("未接入工件追踪器：StationContext 构造时没有传入 WorkpieceTracker。")`，否则返回它。
 - `Workpiece(lane)`：`Tracker().TryGet(_id, lane, out var wp)`，返回 `wp`（空槽 `TryGet` 给 `null`）。
 - `TryPlace(lane, wp)`：`Tracker().TryPlace(_id, lane, wp)`。
-- `TryTransfer(lane, to, toLane)`：先 `to == _id` 抛 `ArgumentException`；再 `TryRemove(_id, lane, out var wp)`，false 直接返回 false；再 `TryPlace(to, toLane, wp)`；**若 `TryPlace` 失败必须把 `wp` 放回原位**（`TryPlace(_id, lane, wp)`）再返回 false——否则工件会凭空消失。
+- `TryTransfer(lane, to, toLane)`：**先校验目标**，再动源槽位，顺序不能反：
+  1. `to == _id` → 抛 `ArgumentException`。
+  2. `Tracker().TryGet(to, toLane, out _)` —— 这一句同时完成「目标站已注册」「目标流道在范围内」的校验（非法会抛），**并且**在 `TryGet` 返回 `true`（目标占用）时直接 `return false`。此时源槽位一个字节都没动。
+  3. `TryRemove(_id, lane, out var wp)`，`false` 直接返回 `false`。
+  4. `TryPlace(to, toLane, wp)`；**若失败必须把 `wp` 放回原位**（`TryPlace(_id, lane, wp)`）再返回 `false`——否则工件凭空消失。正常路径上第 2 步已确认目标空槽，这一步只剩理论可能，但不能省。
 - `TryLeave(lane, out wp)`：`Tracker().TryRemove(_id, lane, out wp)`。
 - `CreateWorkpiece(id)`：`Tracker().Create(id, _tickCount)`。
 
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 201 个（192 + 9）。既有 165 个测试无一改动、全部仍通过。
+Expected: PASS — 202 个（192 + 10）。既有 165 个测试无一改动、全部仍通过。
 
 - [ ] **Step 5: 变异验证**
 
@@ -817,7 +835,7 @@ readonly Dictionary<int, List<PendingJob>> _jobs = new Dictionary<int, List<Pend
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 207 个（201 + 6）。
+Expected: PASS — 208 个（202 + 6）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -926,7 +944,7 @@ Expected: FAIL — `TickScheduler` 无 12 参构造、无 `Workpieces`（CS0246/
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 210 个（207 + 3）。
+Expected: PASS — 211 个（208 + 3）。
 
 - [ ] **Step 5: 提交**
 
@@ -1023,7 +1041,7 @@ Expected: FAIL — `TickRecord` 不接受第 8 个参数、`Workpieces` 不存�
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 214 个（210 + 4）。
+Expected: PASS — 215 个（211 + 4）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -1188,7 +1206,7 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 219 个（214 + 5）。
+Expected: PASS — 220 个（215 + 5）。
 
 - [ ] **Step 5: 提交**
 
@@ -1208,7 +1226,7 @@ git commit -m "feat: 场景运行器暴露工件追踪器，回原清空位置�
 - [ ] **Step 1: 改 `AGENTS.md`**
 
 - §4 目录树：`Stations/` 之后加一行 `│   │   ├── Workpieces/  Workpiece, WorkpieceTracker`。
-- §5.2 基线：`156 个测试` → **219**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
+- §5.2 基线：`156 个测试` → **220**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
 - §6 设计文档表：加一行 `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md | 跨工站流水与工件追踪：Workpiece、位置表、在检队列、B11–B20`。
 
 - [ ] **Step 2: 改基线 spec §4.3**
@@ -1235,7 +1253,7 @@ git commit -m "docs: 同步工件追踪的目录与测试基线"
 ## 完成标准
 
 - `dotnet build MotionSimulator.sln` → 0 warning / 0 error。
-- `dotnet test MotionSimulator.sln --no-build` → 219 个全部通过（原 165 + 54）。
+- `dotnet test MotionSimulator.sln --no-build` → 220 个全部通过（原 165 + 55）。
 - `ArchitectureTests` 全绿（Core 引用白名单未被破坏）。
 - 8 个任务各自有独立的提交，历史可逐任务回退。
 
