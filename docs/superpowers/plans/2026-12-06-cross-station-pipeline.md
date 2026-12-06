@@ -680,7 +680,14 @@ Expected: PASS — 202 个（192 + 10）。既有 165 个测试无一改动、�
 
 - [ ] **Step 5: 变异验证**
 
-把 `TryTransfer` 里「`TryPlace` 失败时放回原位」那一行删掉 → `TryTransfer_WhenDownstreamOccupied_ReturnsFalseAndKeepsUpstream` 变红。改回。
+三条，每条改回后确认恢复 202 绿：
+
+1. 把第 2 步（`TryGet` 目标校验 + 占用提前返回）与第 3 步（`TryRemove` 源槽位）**顺序颠倒** → `TryTransfer_IllegalTarget_ThrowsBeforeTouchingSource` 与 `TryTransfer_WhenDownstreamOccupied_ReturnsFalseAndKeepsUpstream` 必须变红。
+2. 把 `TryTransfer` 的 `Tracker()` 换成直接用 `_workpieces` → `NoTracker_AnyWorkpieceCall_ThrowsInvalidOperation` 必须变红（`NullReferenceException` 而非 `InvalidOperationException`）。
+3. **组合变异**：同时删掉第 2 步的「目标占用提前返回」和第 4 步的回滚行 → `TryTransfer_WhenDownstreamOccupied_ReturnsFalseAndKeepsUpstream` 必须变红（工件丢失，`Assert.Same` 拿到 null）。
+
+> 单独删第 4 步的回滚行**不会**变红，这是如实记录而非缺陷：第 2 步已确认目标空槽、第 3 步只摘源槽位、单线程无重入，回滚行在当前实现下不可达。保留它是为了让「未来改动第 2/3 步」时不至于静默丢件，所以只做组合变异，不做代码接缝（不为此改 Core 公开 API 形状）。
+
 
 - [ ] **Step 6: 提交**
 
