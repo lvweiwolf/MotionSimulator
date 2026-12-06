@@ -22,7 +22,7 @@
 - 每个任务先写失败测试、跑红、再实现、跑绿；实现后做一次变异验证（改坏实现，测试必须变红）。
 - 构建与测试命令：`dotnet build MotionSimulator.sln`、`dotnet test MotionSimulator.sln --no-build`。
   `dotnet test -t:Rebuild` 不合法（MSB1008），需要重建时先 `dotnet build -t:Rebuild`。
-- 基线：**165 个测试全部通过**。本计划结束时 **209** 个（+44）。
+- 基线：**165 个测试全部通过**。本计划结束时 **219** 个（+54）。
 
 ## Review Focus
 
@@ -363,6 +363,119 @@ public void Clear_EmptiesSlotsAndIndex()
     Assert.Empty(t.Active);
     Assert.Null(t.Find("A"));
 }
+
+[Fact]
+public void TryLocate_Placed_ReturnsStationAndLane()
+{
+    var t = NewTracker();
+    var a = t.Create("A", 0);
+    t.TryPlace(StationId.BlackBelt, 1, a);
+    Assert.True(t.TryLocate("A", out var station, out var lane));
+    Assert.Equal(StationId.BlackBelt, station);
+    Assert.Equal(1, lane);
+}
+
+[Fact]
+public void TryGetAndTryRemove_ValidateStationAndLane()
+{
+    var t = NewTracker();
+    Assert.Throws<ArgumentException>(() => t.TryGet(StationId.CamBelt, 0, out _));
+    Assert.Throws<ArgumentOutOfRangeException>(() => t.TryGet(StationId.LcdBelt1, 5, out _));
+    Assert.Throws<ArgumentException>(() => t.TryRemove(StationId.CamBelt, 0, out _));
+    Assert.Throws<ArgumentOutOfRangeException>(() => t.TryRemove(StationId.LcdBelt1, 5, out _));
+}
+
+[Fact]
+public void TryRemove_EmptySlot_ReturnsFalse()
+{
+    var t = NewTracker();
+    Assert.False(t.TryRemove(StationId.LcdBelt1, 0, out var got));
+    Assert.Null(got);
+}
+
+[Fact]
+public void Clear_KeepsStationRegistration()
+{
+    var t = NewTracker();
+    t.Clear();
+    Assert.Throws<ArgumentException>(
+        () => t.TryPlace(StationId.CamBelt, 0, t.Create("X", 0)));   // 回原不清注册表
+    Assert.Throws<ArgumentOutOfRangeException>(
+        () => t.TryPlace(StationId.LcdBelt1, 5, t.Create("Y", 0)));
+}
+
+[Fact]
+public void Clear_DropsReverseIndex()
+{
+    var t = NewTracker();
+    var a = t.Create("A", 0);
+    t.TryPlace(StationId.LcdBelt1, 0, a);
+    t.Clear();
+    // Clear 后旧工件作废（_byId 已清），重新 Create 一个同 ID 的新工件必须能上机，
+    // 说明 _placement 没有把旧引用扣住。
+    var a2 = t.Create("A", 0);
+    Assert.True(t.TryPlace(StationId.LcdBelt1, 0, a2));
+}
+
+[Fact]
+public void Active_OrdersByLaneWithinSameStation()
+{
+    var t = NewTracker();
+    var low = t.Create("LOW", 0); var high = t.Create("HIGH", 0);
+    t.TryPlace(StationId.LcdBelt1, 1, high);      // 先放高流道
+    t.TryPlace(StationId.LcdBelt1, 0, low);       // 后放低流道
+    Assert.Equal(new[] { "LOW", "HIGH" }, t.Active.Select(x => x.Id).ToArray());
+}
+
+[Fact]
+public void TryPlace_Failed_DoesNotRecordPlacement()
+{
+    var t = NewTracker();
+    var a = t.Create("A", 0); var b = t.Create("B", 0);
+    t.TryPlace(StationId.LcdBelt1, 0, a);
+    Assert.False(t.TryPlace(StationId.LcdBelt1, 0, b));      // 目标被占
+    Assert.False(t.TryLocate("B", out _, out _));            // 失败不得留下反向索引
+    Assert.Single(t.Active);
+}
+
+[Fact]
+public void TryPlace_AlreadyPlacedToOccupiedSlot_KeepsOriginalPlacement()
+{
+    var t = NewTracker();
+    var a = t.Create("A", 0); var b = t.Create("B", 0);
+    t.TryPlace(StationId.LcdBelt1, 0, a);
+    t.TryPlace(StationId.BlackBelt, 0, b);
+    Assert.False(t.TryPlace(StationId.BlackBelt, 0, a));     // a 想挪过去，目标被占
+    Assert.True(t.TryGet(StationId.LcdBelt1, 0, out var still));
+    Assert.Same(a, still);                                   // 原槽位不变
+    Assert.True(t.TryLocate("A", out var st, out var ln));
+    Assert.Equal(StationId.LcdBelt1, st);                    // 反向索引仍指原处
+    Assert.Equal(0, ln);
+}
+
+[Fact]
+public void TryPlace_ForeignWorkpiece_ReturnsFalse()
+{
+    var t = NewTracker();
+    var foreign = new Workpiece("X", 0);                     // 不是本 tracker 造的
+    Assert.False(t.TryPlace(StationId.LcdBelt1, 0, foreign));
+    Assert.Empty(t.Active);
+
+    // 同一个 ID 也不能用另一个实例顶替，否则 ID 唯一性会被绕过
+    var real = t.Create("Y", 0);
+    Assert.True(t.TryPlace(StationId.LcdBelt1, 0, real));
+    t.TryRemove(StationId.LcdBelt1, 0, out _);
+    Assert.False(t.TryPlace(StationId.LcdBelt1, 0, new Workpiece("Y", 0)));
+}
+
+[Fact]
+public void RegisterStation_RejectsDuplicateAndNonPositiveLaneCount()
+{
+    var t = NewTracker();
+    Assert.Throws<ArgumentException>(() => t.RegisterStation(StationId.LcdBelt1, 2));
+    Assert.Throws<ArgumentOutOfRangeException>(() => t.RegisterStation(StationId.Pick, 0));
+    Assert.Throws<ArgumentOutOfRangeException>(() => t.RegisterStation(StationId.Pick, -1));
+}
 ```
 
 > `Active` 断言用 `System.Linq`；`WorkpieceTests.cs` 文件头加 `using System.Linq;`。
@@ -379,7 +492,7 @@ Expected: FAIL — `WorkpieceTracker` 不存在（CS0246）。
 - `Create(string id, long createdTick)`：`id` 为 `null` 或空 → `ArgumentException`；`_byId` 已有同键 → `ArgumentException`；否则 `new Workpiece(id, createdTick)` 并登记进 `_byId`。上层 `StationContext.CreateWorkpiece` 传 `ctx.TickCount`。
 
 - 校验：`_laneCounts.Count > 0` 时，`TryGet` / `TryPlace` / `TryRemove` 校验站在册且 `lane ∈ [0, laneCount)`；不在册抛 `ArgumentException`，越界抛 `ArgumentOutOfRangeException`。不校验时（无参构造）直接放行。
-- `TryPlace`：槽位占用 → `false`；`_placement.ContainsKey(wp)` → `false`；否则两边索引同时写入。
+- `TryPlace`：槽位占用 → `false`；`_placement.ContainsKey(wp)` → `false`；**`wp` 不是本 tracker 造的（`_byId[wp.Id]` 不是同一个实例）→ `false`**（否则外部实例可绕过 ID 唯一性，位置表就不再是唯一事实源）；否则两边索引同时写入，**失败路径一律不得写 `_placement`**。
 - `TryRemove`：槽位为空 → `false`；否则清 `_slots` 与 `_placement` 对应项。
 - `TryLocate`：`_placement` 命中则 `true`。
 - `Active`：取 `_slots` 的全部值，按 `(StationId, lane)` 升序排好返回**新的** `List<Workpiece>`（不能直接返回 `_slots.Values`，Dictionary 顺序不保证）。
@@ -388,7 +501,7 @@ Expected: FAIL — `WorkpieceTracker` 不存在（CS0246）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 182 个（172 + 10）。
+Expected: PASS — 192 个（172 + 20）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -545,7 +658,7 @@ Expected: FAIL — `StationContext` 没有这些成员，且构造函数不接�
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 191 个（182 + 9）。既有 165 个测试无一改动、全部仍通过。
+Expected: PASS — 201 个（192 + 9）。既有 165 个测试无一改动、全部仍通过。
 
 - [ ] **Step 5: 变异验证**
 
@@ -704,7 +817,7 @@ readonly Dictionary<int, List<PendingJob>> _jobs = new Dictionary<int, List<Pend
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 197 个（191 + 6）。
+Expected: PASS — 207 个（201 + 6）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -813,7 +926,7 @@ Expected: FAIL — `TickScheduler` 无 12 参构造、无 `Workpieces`（CS0246/
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 200 个（197 + 3）。
+Expected: PASS — 210 个（207 + 3）。
 
 - [ ] **Step 5: 提交**
 
@@ -910,7 +1023,7 @@ Expected: FAIL — `TickRecord` 不接受第 8 个参数、`Workpieces` 不存�
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 204 个（200 + 4）。
+Expected: PASS — 214 个（210 + 4）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -1075,7 +1188,7 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 209 个（204 + 5）。
+Expected: PASS — 219 个（214 + 5）。
 
 - [ ] **Step 5: 提交**
 
@@ -1095,7 +1208,7 @@ git commit -m "feat: 场景运行器暴露工件追踪器，回原清空位置�
 - [ ] **Step 1: 改 `AGENTS.md`**
 
 - §4 目录树：`Stations/` 之后加一行 `│   │   ├── Workpieces/  Workpiece, WorkpieceTracker`。
-- §5.2 基线：`156 个测试` → **209**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
+- §5.2 基线：`156 个测试` → **219**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
 - §6 设计文档表：加一行 `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md | 跨工站流水与工件追踪：Workpiece、位置表、在检队列、B11–B20`。
 
 - [ ] **Step 2: 改基线 spec §4.3**
@@ -1122,7 +1235,7 @@ git commit -m "docs: 同步工件追踪的目录与测试基线"
 ## 完成标准
 
 - `dotnet build MotionSimulator.sln` → 0 warning / 0 error。
-- `dotnet test MotionSimulator.sln --no-build` → 209 个全部通过（原 165 + 44）。
+- `dotnet test MotionSimulator.sln --no-build` → 219 个全部通过（原 165 + 54）。
 - `ArchitectureTests` 全绿（Core 引用白名单未被破坏）。
 - 8 个任务各自有独立的提交，历史可逐任务回退。
 
