@@ -123,6 +123,43 @@ public class PipelineTests
     }
 
     [Fact]
+    public void Pipeline_UpstreamBlockedByDownstream_JobStillSettlesVerdict()
+    {
+        // spec §5.4.3：下游堵塞时检测结果照常经在检队列结算，工件留上游；放开后再移交。
+        var up = new PipelineJobUpstream();
+        var down = new PipelineDownstream();
+        var r = new ScenarioRunner();
+        r.AddStation(up);
+        r.AddStation(down);
+        r.Build();
+        r.Home();
+        r.Start();
+
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("BLOCK", 0)));
+        var wp = r.Workpieces.Create("WP-1", 0);
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp));
+
+        for (int i = 0; i < 10; i++) r.Step();
+        Assert.Equal(1, up.Enqueued);            // 作业已登记
+        Assert.Equal(0, up.Drained);             // 结论未回，未回收
+        Assert.True(r.Workpieces.TryGet(StationId.LcdBelt1, 0, out var still));
+        Assert.Same(wp, still);                  // 下游堵塞，工件留上游
+
+        up.JobDone = true;                       // 结论回来了
+        r.Step();
+        Assert.Equal(1, up.Drained);             // 经在检队列结算（B15 顺序、spec §5.4.3）
+        Assert.Equal(WorkpieceState.Ng, wp.State);
+        Assert.True(r.Workpieces.TryGet(StationId.LcdBelt1, 0, out var stillNg));
+        Assert.Same(wp, stillNg);                // 结算不移动工件
+
+        // 放开下游后正常移交，下游拿到同一实例（B11）且已是 Ng（B12）
+        r.Workpieces.TryRemove(StationId.LcdBelt2, 0, out _);
+        for (int i = 0; i < 5; i++) r.Step();
+        Assert.Same(wp, down.Seen);
+        Assert.Equal(WorkpieceState.Ng, down.Seen.State);
+    }
+
+    [Fact]
     public void LifecycleHooks_SeeTheSameWorkpieceTable()
     {
         // Init / HomeReset / OnResume 的 ctx 与 tick 一样由 ScenarioRunner.NewContext 构造：
@@ -302,6 +339,36 @@ public class PipelineTests
             {
                 _seen = true;
                 SeenOnFirstTick = ctx.Workpiece(0);
+            }
+        }
+    }
+
+    /// <summary>下游堵塞时仍照常结算检测结果的工站：TrackJob → Drain 回调判 Ng，与移交解耦（spec §5.4.3）。</summary>
+    sealed class PipelineJobUpstream : StepStationBase
+    {
+        public PipelineJobUpstream() : base(StationId.LcdBelt1, 1) { }
+        public bool JobDone;
+        public int Enqueued;
+        public int Drained;
+        protected override void OnHomeReset(StationContext ctx) { SetHomeDone(true); }
+        protected override void OnTick(StationContext ctx)
+        {
+            switch (Lanes[0].Step)
+            {
+                case 0:
+                    if (ctx.Workpiece(0) != null) Goto(0, 10);
+                    break;
+                case 10:
+                    var wp = ctx.Workpiece(0);
+                    if (wp == null) break;
+                    if (Enqueued == 0)
+                    {
+                        TrackJob(0, wp, () => JobDone, (c, w) => w.Judge(false, "LCD 不亮"));
+                        Enqueued++;
+                    }
+                    Drained += DrainCompletedJobs(ctx, 0);
+                    if (ctx.TryTransfer(0, StationId.LcdBelt2, 0)) Goto(0, 0);
+                    break;
             }
         }
     }
