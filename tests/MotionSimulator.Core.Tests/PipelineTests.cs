@@ -93,6 +93,8 @@ public class PipelineTests
         r.Home();
 
         Assert.Empty(r.Workpieces.Active);
+        // Active 只看槽位；第二次 Clear 同时清了反查索引，这里一并锁住。
+        Assert.Null(r.Workpieces.Find("HOME-REPOP"));
     }
 
     [Fact]
@@ -107,7 +109,7 @@ public class PipelineTests
         Assert.NotNull(r.Workpieces.Find("INIT"));
 
         r.Home();
-        // HomeReset 里上的件会被 B16 的清表作废，故只断言钩子本身没抛（probe 在钩子内已核对表可读）。
+        // HomeReset 里上的件会被 B16 的清表作废，故只断言钩子本身没抛、且拿到的就是 runner 那张表。
         Assert.Empty(probe.Errors);
 
         r.Start();
@@ -199,7 +201,16 @@ public class PipelineTests
         public List<Exception> Errors { get; } = new List<Exception>();
 
         public void Init(StationContext ctx) { Place(ctx, "INIT", 0); }
-        public void HomeReset(StationContext ctx) { Place(ctx, "HOMERESET", 1); }
+
+        // HomeReset 拿到的是另一个 StationContext 实例。0 道上 Init 放的件此时还没被清表作废，
+        // 能读到它就说明两个钩子共享同一张表，也就是 ScenarioRunner.NewContext 传的是同一个 tracker。
+        public void HomeReset(StationContext ctx)
+        {
+            if (ctx.Workpiece(0) == null)
+                Errors.Add(new InvalidOperationException("HomeReset 与 Init 不是同一张表"));
+            Place(ctx, "HOMERESET", 1);
+        }
+
         public void Tick(StationContext ctx) { }
         public void OnFault(StationContext ctx) { }
         public void OnResume(StationContext ctx) { Place(ctx, "RESUME", 2); }

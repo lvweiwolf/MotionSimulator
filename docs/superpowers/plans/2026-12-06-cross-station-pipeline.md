@@ -1233,7 +1233,7 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 228 个（219 + 5）。
+Expected: PASS — 224 个（219 + 5）。
 
 - [ ] **Step 5: 提交**
 

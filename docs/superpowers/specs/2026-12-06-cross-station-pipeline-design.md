@@ -520,7 +520,7 @@ B11–B20 与基线 spec 的 B1–B10 并列，不替代后者。
 
 ### 8.3 文档同步
 
-- `AGENTS.md` §4 目录结构增加 `Workpieces/`；测试数 165 → 208。
+- `AGENTS.md` §4 目录结构增加 `Workpieces/`；测试数 165 → 228。
 - 基线 spec §4.3 的「不塞进 `LaneState`」决定需要补注：**工件本身由 `WorkpieceTracker` 承载，
   `LaneState` 仍不含工件字段**，两者不冲突。
 
