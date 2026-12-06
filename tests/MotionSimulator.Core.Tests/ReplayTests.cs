@@ -252,7 +252,33 @@ public class ReplayTests
         var line = "{\"tick\":1,\"now\":20,\"state\":\"Running\",\"steps\":[1],\"inputs\":[true],\"outputs\":[false],\"alarms\":[]}\n";
         var rec = TickRecorder.FromJsonLines(line);
         Assert.Single(rec.Records);
-        Assert.Empty(rec.Records[0].Workpieces);
+        // 与 steps 等长补齐空槽，而不是空数组——否则旧录制与同场景新录制必然判不匹配。
+        Assert.Single(rec.Records[0].Workpieces);
+        Assert.Equal("", rec.Records[0].Workpieces[0]);
+    }
+
+    [Fact]
+    public void Replay_OldRecordingWithoutWp_MatchesNewRecording()
+    {
+        var oldLine = "{\"tick\":1,\"now\":20,\"state\":\"Running\",\"steps\":[1],\"inputs\":[true],\"outputs\":[false],\"alarms\":[]}\n";
+        var oldRec = TickRecorder.FromJsonLines(oldLine);
+        var fresh = new TickRecorder();
+        fresh.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "" });
+        Assert.True(new ReplayPlayer(oldRec.Records).Matches(new ReplayPlayer(fresh.Records)));
+    }
+
+    [Fact]
+    public void JsonRoundTrip_PreservesControlCharInWorkpieceId()
+    {
+        var r = new TickRecorder();
+        r.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "A\u0001B" });
+        var line = r.ToJsonLines();
+        Assert.DoesNotContain("\u0001", line);      // 控制字符不得原样写进 JSON
+        Assert.Contains("\\u0001", line);
+        var round = TickRecorder.FromJsonLines(line);
+        Assert.Equal("A\u0001B", round.Records[0].Workpieces[0]);
     }
 
     [Fact]

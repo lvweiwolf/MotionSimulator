@@ -240,9 +240,20 @@ namespace MotionSimulator.Simulation
             var inputs = ParseBools(Field(line, "\"inputs\":"));
             var outputs = ParseBools(Field(line, "\"outputs\":"));
             var alarms = ParseStrings(Field(line, "\"alarms\":"));
-            // "wp" 是后加字段：旧录制没有它时留空数组，不能用 Field——缺键会抛 FormatException。
+            // "wp" 是后加字段：旧录制没有它时按 steps 长度补全空槽，不能用 Field——缺键会抛 FormatException。
+            // 不能给空数组：wp 与 steps 等长（同一循环按站展平），长度不等会让旧文件与同场景新录制判不匹配。
             var wp = FieldOrDefault(line, "\"wp\":");
-            var workpieces = wp == null ? new string[0] : ParseStrings(wp);
+            string[] workpieces;
+            if (wp == null)
+            {
+                workpieces = new string[steps.Length];
+                for (int i = 0; i < workpieces.Length; i++)
+                    workpieces[i] = string.Empty;        // 空槽用空串，不是 null
+            }
+            else
+            {
+                workpieces = ParseStrings(wp);
+            }
             return new TickRecord(tick, TimeSpan.FromMilliseconds(ms), state, steps, inputs, outputs, alarms, workpieces);
         }
 
@@ -289,6 +300,16 @@ namespace MotionSimulator.Simulation
                     case 'n': sb.Append('\n'); break;
                     case 'r': sb.Append('\r'); break;
                     case 't': sb.Append('\t'); break;
+                    case 'u':
+                        if (i + 4 >= body.Length)
+                            throw new FormatException("Unicode 转义不完整：" + body);
+                        int code;
+                        if (!int.TryParse(body.Substring(i + 1, 4), System.Globalization.NumberStyles.HexNumber,
+                                          System.Globalization.CultureInfo.InvariantCulture, out code))
+                            throw new FormatException("无法识别的 Unicode 转义：" + body.Substring(i, 5));
+                        sb.Append((char)code);
+                        i += 4;
+                        break;
                     default: throw new FormatException("无法识别的转义序列 \\" + body[i]);
                 }
             }
@@ -407,7 +428,12 @@ namespace MotionSimulator.Simulation
                         case '\n': sb.Append("\\n"); break;
                         case '\r': sb.Append("\\r"); break;
                         case '\t': sb.Append("\\t"); break;
-                        default: sb.Append(ch); break;
+                        default:
+                            if (ch < ' ')
+                                sb.Append("\\u").Append(((int)ch).ToString("x4"));   // 其余控制字符转义，保持 JSON 合法
+                            else
+                                sb.Append(ch);
+                            break;
                     }
                 }
             }
