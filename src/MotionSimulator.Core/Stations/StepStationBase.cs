@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using MotionSimulator.Core.Alarms;
 using MotionSimulator.Core.Motion;
+using MotionSimulator.Core.Workpieces;
 
 namespace MotionSimulator.Core.Stations
 {
@@ -20,10 +21,22 @@ namespace MotionSimulator.Core.Stations
         readonly StepTransition[][] _history;
         readonly int[] _historyCount;
         readonly int[] _historyHead;
+        readonly Dictionary<int, List<PendingJob>> _jobs = new Dictionary<int, List<PendingJob>>();
         long _stationTicks;
         int[] _lastStep;
         bool _homeDone;
         StationContext _current;
+
+        /// <summary>
+        /// 已发起、尚未出结果的一件在检作业。完成判据与回调都存成委托，
+        /// 基类不关心是视觉、设备还是轴，只负责按发起顺序回收。
+        /// </summary>
+        sealed class PendingJob
+        {
+            public Workpiece Workpiece;
+            public Func<bool> IsCompleted;
+            public Action<StationContext, Workpiece> OnCompleted;
+        }
 
         protected StepStationBase(StationId id, int laneCount)
         {
@@ -82,6 +95,8 @@ namespace MotionSimulator.Core.Stations
                 _historyCount[i] = 0;
                 _historyHead[i] = 0;
             }
+            // 回原即作废在检作业：队列清空且不触发任何回调，让超时/迟到的结果无处可发。
+            _jobs.Clear();
             SetHomeDone(false);
             OnHomeReset(ctx);
         }
@@ -124,6 +139,7 @@ namespace MotionSimulator.Core.Stations
         public void OnFault(StationContext ctx)
         {
             _current = ctx;
+            // 报警不清在检作业队列：报警只暂停推进，恢复后结果仍要按发起顺序回收。
             OnFaultCore(ctx);
         }
 
@@ -182,6 +198,57 @@ namespace MotionSimulator.Core.Stations
 
             timedOut = false;
             return false;
+        }
+
+        /// <summary>
+        /// 登记一件在检作业：发起时给出完成判据与回调，结果由 <see cref="DrainCompletedJobs"/> 按发起顺序回收。
+        /// 委托不要捕获 <see cref="StationContext"/>——每 tick 都会新建一个，回调收到的才是当前那个。
+        /// </summary>
+        protected void TrackJob(int lane, Workpiece workpiece, Func<bool> isCompleted, Action<StationContext, Workpiece> onCompleted)
+        {
+            CheckLane(lane);
+            if (workpiece == null)
+                throw new ArgumentNullException(nameof(workpiece));
+            if (isCompleted == null)
+                throw new ArgumentNullException(nameof(isCompleted));
+            if (onCompleted == null)
+                throw new ArgumentNullException(nameof(onCompleted));
+
+            List<PendingJob> queue;
+            if (!_jobs.TryGetValue(lane, out queue))
+            {
+                queue = new List<PendingJob>();
+                _jobs[lane] = queue;
+            }
+            queue.Add(new PendingJob
+            {
+                Workpiece = workpiece,
+                IsCompleted = isCompleted,
+                OnCompleted = onCompleted,
+            });
+        }
+
+        /// <summary>
+        /// 回收该流道已完成的作业，返回本次回收件数。从头依次取，遇到第一件未完成立即停：
+        /// 后发起却先完成的作业不得越过前面的，保证回调触发顺序等于发起顺序。
+        /// </summary>
+        protected int DrainCompletedJobs(StationContext ctx, int lane)
+        {
+            CheckLane(lane);
+            List<PendingJob> queue;
+            if (!_jobs.TryGetValue(lane, out queue))
+                return 0;
+
+            var drained = 0;
+            while (queue.Count > 0 && queue[0].IsCompleted())
+            {
+                var job = queue[0];
+                queue.RemoveAt(0);
+                drained++;
+                // 用 tick 传进来的 ctx，绝不用 Capture 的旧 ctx。
+                job.OnCompleted(ctx, job.Workpiece);
+            }
+            return drained;
         }
 
         protected void Goto(int lane, int step)
