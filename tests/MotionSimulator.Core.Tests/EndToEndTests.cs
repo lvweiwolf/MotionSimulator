@@ -191,7 +191,7 @@ public class EndToEndTests
         var r = NewPipeline(out var up, out var down);
         r.Start();
         var wp = r.Workpieces.Create("WP-1", 0);
-        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp);
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp));
 
         int guard = 0;
         while (up.Handed == null && guard++ < 20) r.Step();
@@ -210,9 +210,9 @@ public class EndToEndTests
     {
         var r = NewPipeline(out var up, out _);
         r.Start();
-        r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("BLOCK", 0));
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("BLOCK", 0)));
         var wp = r.Workpieces.Create("WP-1", 0);
-        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp);
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp));
 
         for (int i = 0; i < 20; i++) r.Step();
 
@@ -226,9 +226,10 @@ public class EndToEndTests
     {
         var r = NewPipeline(out _, out _);
         var wp = r.Workpieces.Create("WP-1", 0);
-        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp);
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, wp));
 
         r.Alarms.Raise(TestAlarm(StationId.LcdBelt1, 0, 0));   // 复用本文件既有辅助
+        r.Step();                                              // 同时覆盖 tick 路径（报警停机那一拍）
 
         Assert.Single(r.Workpieces.Active);             // B17
         Assert.Same(wp, r.Workpieces.Active[0]);
@@ -238,7 +239,7 @@ public class EndToEndTests
     public void Home_ClearsWorkpieceTable()
     {
         var r = NewPipeline(out _, out _);
-        r.Workpieces.TryPlace(StationId.LcdBelt1, 0, r.Workpieces.Create("WP-1", 0));
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt1, 0, r.Workpieces.Create("WP-1", 0)));
         Assert.Single(r.Workpieces.Active);
 
         r.Home();                                       // Ready → Homing → Ready
@@ -250,13 +251,28 @@ public class EndToEndTests
     public void Recorder_FlattensWorkpiecesInStationOrder()
     {
         var r = NewPipeline(out _, out _);
-        r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0));
+        Assert.True(r.Workpieces.TryPlace(StationId.LcdBelt2, 0, r.Workpieces.Create("A", 0)));
         r.Step();
 
         var last = r.Recorder.Records[r.Recorder.Records.Count - 1];
         Assert.Equal(2, last.Workpieces.Length);        // 两站 × 各 1 道
         Assert.Equal("", last.Workpieces[0]);           // 上游空
         Assert.Equal("A", last.Workpieces[1]);          // 下游有
+    }
+
+    [Fact]
+    public void Step_AdvancesExactlyOneTick()
+    {
+        var r = NewScenario();
+        r.Home();
+        var before = r.Clock.Now;
+        var n0 = r.Recorder.Records.Count;
+
+        var result = r.Step();
+
+        Assert.Equal(r.TickMs, (int)(r.Clock.Now - before).TotalMilliseconds);
+        Assert.Equal(1, r.Recorder.Records.Count - n0);
+        Assert.Equal(result.Tick, r.Recorder.Records[r.Recorder.Records.Count - 1].Tick);
     }
 
     sealed class PipelineUpstream : StepStationBase

@@ -81,11 +81,12 @@ namespace MotionSimulator.Simulation
         }
 
         /// <summary>
-        /// 记一拍整机观测：工站步骤按数组顺序 × 流道展平，IO 镜像直接读总线（调用方须在 Commit 之后调用）。
+        /// 推进一拍并记录整机观测：工站步骤按数组顺序 × 流道展平，IO 镜像直接读总线（读取发生在方法内部 tick 之后）。
         /// 报警只取本拍新增的（快照 <paramref name="alarmCountBeforeTick"/> 之后的部分）：报警中心不去重，
         /// 整份 Records 每拍重记一次，一条报警就会在它之后的每一拍里重复出现，比对时噪音比信号多。
+        /// 返回本拍 <see cref="TickResult"/>；调用方不得在调用本方法前再自行 tick，否则一次 Step 会推进两拍。
         /// </summary>
-        public void Capture(TickScheduler scheduler, IIoBus io, AlarmCenter alarms, int alarmCountBeforeTick)
+        public TickResult Capture(TickScheduler scheduler, IIoBus io, AlarmCenter alarms, int alarmCountBeforeTick)
         {
             if (scheduler == null)
                 throw new ArgumentNullException(nameof(scheduler));
@@ -140,6 +141,7 @@ namespace MotionSimulator.Simulation
                 fresh.Add(alarms.Records[i].LegacyCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
             Capture(result, stationSteps.ToArray(), ioInputs, ioOutputs, fresh.ToArray(), workpieces);
+            return result;
         }
 
         public string ToJsonLines()

@@ -131,10 +131,9 @@ namespace MotionSimulator.Simulation
             if (_recordedAlarmCount > Alarms.Records.Count)
                 _recordedAlarmCount = 0;   // 报警中心被清空后从头计数
 
-            // 只调 Scheduler.Tick：BeginSnapshot 与 Safety.Evaluate 已是 tick 的第 2、3 步。在这里再调一遍会把
-            // SafetyEvaluator 的 _prevEmergency 沿检测走两遍，急停恢复那一拍被第一次调用消耗掉，EmergencyReleased 永远置不上。
-            var result = Scheduler.Tick();
-            Recorder.Capture(Scheduler, Io, Alarms, _recordedAlarmCount);
+            // tick 只在 Recorder.Capture(Scheduler, ...) 内部发生一次；这里不要再调 Scheduler.Tick()，
+            // 否则一次 Step 会推进两拍、返回值与录制错位。
+            var result = Recorder.Capture(Scheduler, Io, Alarms, _recordedAlarmCount);
             _recordedAlarmCount = Alarms.Records.Count;
             // 回原完成不属于 tick 本身：调度器只看状态机，谁把 Homing 转成 Ready 由上层决定。
             if (Machine.Current == MachineState.Homing && AllHomeDone())
@@ -155,6 +154,7 @@ namespace MotionSimulator.Simulation
                 _stations[i].HomeReset(NewContext(_stations[i]));
 
             // 回原即作废所有在制位置：位置表若留着旧槽位，运行后会读到已经下机的工件。
+            // 契约：Homing 期间工站仍在被 tick，OnTick 里上件会在清表之后被写回，所以回原期间的 OnTick 不得上件。
             Workpieces.Clear();
 
             for (int i = 0; i < maxTicks && Machine.Current == MachineState.Homing; i++)
