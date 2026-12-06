@@ -303,4 +303,17 @@ public class ReplayTests
         var b = TickRecorder.FromJsonLines(r.ToJsonLines());
         Assert.Equal(id, b.Records[0].Workpieces[0]);
     }
+
+    [Fact]
+    public void JsonRoundTrip_PreservesBraceInWorkpieceId()
+    {
+        // '}' 是记录边界字符：旧扫描不认字符串，会把含有 '}' 的 ID 当成记录结束而截断。
+        // '{' 本来就被行首判据挡着（记录内 start >= 0），这里锁的是实际可达的 '}'。
+        var id = "A}B";
+        var r = new TickRecorder();
+        r.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { id });
+        var b = TickRecorder.FromJsonLines(r.ToJsonLines());
+        Assert.Equal(id, b.Records[0].Workpieces[0]);
+    }
 }

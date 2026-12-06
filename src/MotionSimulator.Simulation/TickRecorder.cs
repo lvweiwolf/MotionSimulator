@@ -51,6 +51,11 @@ namespace MotionSimulator.Simulation
     /// <summary>
     /// 逐 tick 记录器。JSON 手写拼接而不引序列化库：net48 上 System.Text.Json 要额外的 NuGet 包，
     /// 而格式必须逐字节可控——录制文件进版本库、跨机器 diff 比对，任何库的默认行为变化都会污染历史。
+    /// <para>
+    /// 已知限制（使用契约，不是待修 bug）：工件 ID 不得包含 JSON 字段名文本（如 <c>"tick":</c>）。
+    /// 解析按字段名 <c>IndexOf</c> 定位字段起点，ID 里出现完整字段名序列会被误当成字段起点；
+    /// 除此之外的现场字符——引号、方括号、花括号、反斜杠与换行——均已支持往返。
+    /// </para>
     /// </summary>
     public sealed class TickRecorder
     {
@@ -173,12 +178,29 @@ namespace MotionSimulator.Simulation
 
             var recorder = new TickRecorder();
             var start = -1;
+            var inString = false;
             for (int i = 0; i < json.Length; i++)
             {
                 var ch = json[i];
-                if (ch == '{')
+
+                // 字符串字面量里的 { } 属于内容（工件 ID 就可能含 '}'），不参与记录边界判定。
+                // ToJsonLines 把换行写成 \n 两个字符，字面量不会跨行，因此这里不需要按行重置状态。
+                if (inString)
                 {
-                    // 字符串里的 '{' 不算记录边界，只让行首那个算，避免状态或报警文本被误劈。
+                    if (ch == '\\')
+                        i++;                    // 跳过被转义的字符，别把 \" 当成收尾引号
+                    else if (ch == '"')
+                        inString = false;
+                    continue;
+                }
+
+                if (ch == '"')
+                {
+                    inString = true;
+                }
+                else if (ch == '{')
+                {
+                    // 只让行首那个 '{' 起一条记录：行内的 '{' 可能落在字段值里，不能当记录起点。
                     if (start < 0 && IsLineStart(json, i))
                         start = i;
                 }
