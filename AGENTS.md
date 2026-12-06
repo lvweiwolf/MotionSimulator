@@ -75,6 +75,28 @@ MotionSimulator/
 └── docs/superpowers/                  # 设计规格 / 实施计划 / 实施台账 / 最终评审
 ```
 
+### 4.1 文件组织原则
+
+本仓库出现过一次「文件数远多于职责数」的膨胀：63 个手写文件承载 51 个类型、12 个关注点。原因是实现时机械执行「一个类型一个文件」，把接口、枚举、数据载体、实现各自摊成独立文件。现已合并为 45 个（src 34 + tests 11），类型、测试用例、运行行为一项未变。新增代码按下面的判据走，不要退回旧粒度。
+
+**按关注点分文件，不按类型分文件。** 判据只有一条：*这个文件将来会因为什么它自己的原因被改？* 两个类型总是一起改、改的是同一件事，就该同处一个文件；改动原因不同（一个随工艺变、一个随协议变），才拆开。
+
+**可以并入已有文件的三种情形：**
+
+| 情形 | 现有例子 |
+|---|---|
+| 纯声明的类型簇（枚举、`readonly struct` 数据载体、`sealed class` 记录） | `Alarms/AlarmTypes.cs`、`Machine/MachineTypes.cs`、`Logging/Logging.cs`、`Stations/StationTypes.cs` |
+| 接口 + 它唯一（或首发）的实现 | `Clock/SystemClock.cs`（含 `IClock`）、`Vision/Vision.cs`、`Devices/Devices.cs` |
+| 测试：同一被测模块的用例 | `HardwareTests.cs`（时钟 / 运动 / 视觉设备）、`DataIntegrityTests.cs`（枚举抽取 / 工站注册） |
+
+**必须独立成文件的情形：**
+
+- 脚本生成的四个文件（`Io/INPUT.cs`、`Io/OUTPUT.cs`、`Motion/AXIS.cs`、`Alarms/LegacyEnums.cs`）——会被 `tools/extract-io-points.ps1` 覆盖，不得与人写代码混放。
+- `Clock/SystemClock.cs` —— 它的路径被 §3 当作约束本身引用，改名或拆分即削弱那条约束。
+- 体量大且与其他类型无耦合的行为型文件（如 `Scheduling/TickScheduler.cs`、`Stations/StepStationBase.cs`）。
+
+**不追溯既有文件。** 合并已经做完，不要再为了统一风格去拆现有文件，也不要把新类型硬塞进不相干的文件。300 行是**拆分**信号，不是合并上限。
+
 ## 5. 开发环境与验证
 
 ### 5.1 VSCode 加载（硬要求）
@@ -129,6 +151,7 @@ dotnet test  MotionSimulator.sln --no-build
 - **IO 点表不要手改**：`Io/INPUT.cs`、`Io/OUTPUT.cs`、`Motion/AXIS.cs`、`Alarms/LegacyEnums.cs` 由
   `tools/extract-io-points.ps1` 生成；改点表要重跑脚本并更新 `tests/MotionSimulator.Core.Tests/Golden/*.names.txt`。
 - **报警码**：非轴类码必须与遗留算术一致（B10，180 个 IO 点逐点比对）；轴类用稳定码并保留 `LegacyCode` 旧值。
+- **新增文件前先读 §4.1**：按「改动原因」判断该不该新建文件，不要退回一个类型一个文件。
 - **提交前**：`dotnet build` 与 `dotnet test` 全绿；提交信息用中文。
 
 ## 8. 当前已核实的缺口（2026-12-05）
