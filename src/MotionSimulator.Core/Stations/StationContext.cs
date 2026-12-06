@@ -5,12 +5,14 @@ using MotionSimulator.Core.Io;
 using MotionSimulator.Core.Logging;
 using MotionSimulator.Core.Motion;
 using MotionSimulator.Core.Vision;
+using MotionSimulator.Core.Workpieces;
 
 namespace MotionSimulator.Core.Stations
 {
     /// <summary>
     /// 工站访问外界服务的唯一入口。每工站每 tick 由调度器新建，本身不持有任何跨 tick 的状态，
     /// 因此流道号必须由调用方显式传入，等待计时只能放在 <see cref="StepStationBase"/> 上。
+    /// 工件位置同样不归本类所有，由构造时注入的 <see cref="WorkpieceTracker"/> 保存，本类只做转发。
     /// </summary>
     public sealed class StationContext
     {
@@ -24,10 +26,11 @@ namespace MotionSimulator.Core.Stations
         readonly IDeviceChannel _device;
         readonly AlarmCenter _alarms;
         readonly ILogSink _log;
+        readonly WorkpieceTracker _workpieces;
 
         public StationContext(StationId id, long tickCount, TimeSpan now, int tickMs,
             IIoBus io, IMotionSystem motion, IVisionSystem vision, IDeviceChannel device,
-            AlarmCenter alarms, ILogSink log)
+            AlarmCenter alarms, ILogSink log, WorkpieceTracker workpieces = null)
         {
             _id = id;
             _tickCount = tickCount;
@@ -39,6 +42,7 @@ namespace MotionSimulator.Core.Stations
             _device = device;
             _alarms = alarms;
             _log = log ?? NullLogSink.Instance;
+            _workpieces = workpieces;
         }
 
         public StationId Id
@@ -124,6 +128,71 @@ namespace MotionSimulator.Core.Stations
                 Station = _id,
                 Message = message
             });
+        }
+
+        /// <summary>读取本工站某流道上的在制工件；空槽返回 null。</summary>
+        public Workpiece Workpiece(int lane)
+        {
+            Workpiece wp;
+            Tracker().TryGet(_id, lane, out wp);
+            return wp;
+        }
+
+        /// <summary>把工件放上本工站流道。槽位已占用或该工件已在别处上机时返回 false。</summary>
+        public bool TryPlace(int lane, Workpiece wp)
+        {
+            return Tracker().TryPlace(_id, lane, wp);
+        }
+
+        /// <summary>
+        /// 把工件从本工站流道移交给下游工站。先校验目标、再动源槽位：顺序反过来时，
+        /// 非法的目标站/流道会让工件先被摘下来再抛异常，工件就此丢失。
+        /// </summary>
+        public bool TryTransfer(int lane, StationId to, int toLane)
+        {
+            if (to == _id)
+                throw new ArgumentException("工件不能移交给本工站。", nameof(to));
+
+            WorkpieceTracker tracker = Tracker();
+
+            // 这一句同时完成「目标站已注册」「目标流道在范围内」的校验（非法即抛），
+            // 并在目标已被占用时直接返回——此时源槽位还没有被碰过。
+            if (tracker.TryGet(to, toLane, out _))
+                return false;
+
+            Workpiece wp;
+            if (!tracker.TryRemove(_id, lane, out wp))
+                return false;
+
+            if (tracker.TryPlace(to, toLane, wp))
+                return true;
+
+            // 目标放置失败必须放回原位，否则工件凭空消失。
+            tracker.TryPlace(_id, lane, wp);
+            return false;
+        }
+
+        /// <summary>把工件从本工站流道取下（下线）；空槽返回 false。</summary>
+        public bool TryLeave(int lane, out Workpiece wp)
+        {
+            return Tracker().TryRemove(_id, lane, out wp);
+        }
+
+        /// <summary>创建工件，创建时刻取本次 tick。</summary>
+        public Workpiece CreateWorkpiece(string id)
+        {
+            return Tracker().Create(id, _tickCount);
+        }
+
+        /// <summary>
+        /// 取工件追踪器。未注入时抛异常而不是返回 null：
+        /// 返回 null 会把「没接线」变成远处的 NullReferenceException，丢失真正的原因。
+        /// </summary>
+        WorkpieceTracker Tracker()
+        {
+            if (_workpieces == null)
+                throw new InvalidOperationException("未接入工件追踪器：StationContext 构造时没有传入 WorkpieceTracker。");
+            return _workpieces;
         }
 
         double[] SnapshotAxes()
