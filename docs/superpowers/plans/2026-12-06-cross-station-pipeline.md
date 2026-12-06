@@ -1,6 +1,6 @@
 # 跨工站流水与工件追踪 实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 在 `MotionSimulator.Core` 里补上工件对象与站间交接机制，使上游工站能在检测结论产出前把工件移交给下游，从而让多站检测在时间上重叠而不是串行等待。
 
@@ -80,7 +80,7 @@ spec 写了机制，但下列五类输入它没有明说行为。每条都在拥
   - `readonly struct TestRecord { string Station; string Item; bool Pass; string Detail; long AtTick; }`（字段均为只读，构造函数为 5 参数全参）
   - `sealed class Workpiece`：构造 `Workpiece(string id, long createdTick)`；属性 `string Id`、`string Code`、`string ProCode`、`WorkpieceState State`、`string NgReason`、`long CreatedTick`、`IReadOnlyList<TestRecord> Tests`；方法 `void SetCode(string code)`、`void SetProCode(string proCode)`、`void RecordTest(string station, string item, bool pass, string detail, long atTick)`、`void Judge(bool pass, string reason)`、`void Scrap(string reason)`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 全部放在新文件 `WorkpieceTests.cs`，类名 `WorkpieceTests`，命名空间留空（与现有测试文件一致）。
 
@@ -173,12 +173,12 @@ public void SetCodeAndProCode_AreReadBack()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认变红**
+- [x] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
 Expected: FAIL — `Workpiece`、`WorkpieceState`、`TestRecord` 均不存在（CS0246）。
 
-- [ ] **Step 3: 实现 `Workpiece.cs`**
+- [x] **Step 3: 实现 `Workpiece.cs`**
 
 ```csharp
 namespace MotionSimulator.Core.Workpieces
@@ -213,17 +213,17 @@ namespace MotionSimulator.Core.Workpieces
 
 判定用 `switch (State)` 或 if 链均可，但要保证 `Ng` 不会被 `Judge(true)` 改回 `Pass`。
 
-- [ ] **Step 4: 跑测试确认全绿**
+- [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
 Expected: PASS — 172 个（原 165 + 7）。
 
-- [ ] **Step 5: 变异验证**
+- [x] **Step 5: 变异验证**
 
 把 `Judge(true)` 的分支临时改成「任意状态都置 `Pass`」，重跑 Task 1 的用例。
 Expected: `Judge_True_DoesNotRevertNgToPass` 变红。改回。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/MotionSimulator.Core/Workpieces/Workpiece.cs tests/MotionSimulator.Core.Tests/WorkpieceTests.cs
@@ -252,7 +252,7 @@ git commit -m "feat: 新增 Workpiece 工件对象与累积判定语义"
   - `IReadOnlyList<Workpiece> Active { get; }`
   - `void Clear()`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `WorkpieceTests.cs` 追加 `public class WorkpieceTrackerTests`：
 
@@ -480,12 +480,12 @@ public void RegisterStation_RejectsDuplicateAndNonPositiveLaneCount()
 
 > `Active` 断言用 `System.Linq`；`WorkpieceTests.cs` 文件头加 `using System.Linq;`。
 
-- [ ] **Step 2: 跑测试确认变红**
+- [x] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
 Expected: FAIL — `WorkpieceTracker` 不存在（CS0246）。
 
-- [ ] **Step 3: 实现 `WorkpieceTracker.cs`**
+- [x] **Step 3: 实现 `WorkpieceTracker.cs`**
 
 四个容器（照 spec §5.2）：`_slots`、`_placement`、`_byId`、`_laneCounts`。要点：
 
@@ -498,18 +498,18 @@ Expected: FAIL — `WorkpieceTracker` 不存在（CS0246）。
 - `Active`：取 `_slots` 的全部值，按 `(StationId, lane)` 升序排好返回**新的** `List<Workpiece>`（不能直接返回 `_slots.Values`，Dictionary 顺序不保证）。
 - `Clear`：清 `_slots`、`_placement`、`_byId`；`_laneCounts` **保留**（注册信息与回原无关）。
 
-- [ ] **Step 4: 跑测试确认全绿**
+- [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
 Expected: PASS — 192 个（172 + 20）。
 
-- [ ] **Step 5: 变异验证**
+- [x] **Step 5: 变异验证**
 
 ① 把 `TryPlace` 的 `_placement.ContainsKey` 判断删掉 → `TryPlace_SameWorkpieceAgain_ReturnsFalse` 变红。
 ② 把 `Active` 改成 `return _slots.Values.ToList()` → `Active_IsOrderedByStationThenLane` 变红（多跑几次）。
 改回。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/MotionSimulator.Core/Workpieces/WorkpieceTracker.cs tests/MotionSimulator.Core.Tests/WorkpieceTests.cs
@@ -528,7 +528,7 @@ git commit -m "feat: 新增 WorkpieceTracker 位置表与站/流道校验"
 - Consumes: Task 2 的 `WorkpieceTracker`
 - Produces: `StationContext` 上五个方法 —— `Workpiece(int lane)`、`TryPlace(int lane, Workpiece wp)`、`TryTransfer(int lane, StationId to, int toLane)`、`TryLeave(int lane, out Workpiece wp)`、`CreateWorkpiece(string id)`；构造函数第 11 个参数 `WorkpieceTracker workpieces = null`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 新文件 `StationWorkpieceTests.cs`，`public class StationWorkpieceTests`。辅助方法与 `StationContractTests` 同款：
 
@@ -654,12 +654,12 @@ public void TryTransfer_IllegalTarget_ThrowsBeforeTouchingSource()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认变红**
+- [x] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
 Expected: FAIL — `StationContext` 没有这些成员，且构造函数不接受第 11 个参数（CS1501/CS1739）。
 
-- [ ] **Step 3: 实现 `StationContext.cs` 改动**
+- [x] **Step 3: 实现 `StationContext.cs` 改动**
 
 - 字段 `readonly WorkpieceTracker _workpieces;`，构造函数尾部 `WorkpieceTracker workpieces = null`。
 - 私有辅助 `WorkpieceTracker Tracker()`：为 `null` 时抛 `InvalidOperationException("未接入工件追踪器：StationContext 构造时没有传入 WorkpieceTracker。")`，否则返回它。
@@ -673,12 +673,12 @@ Expected: FAIL — `StationContext` 没有这些成员，且构造函数不接�
 - `TryLeave(lane, out wp)`：`Tracker().TryRemove(_id, lane, out wp)`。
 - `CreateWorkpiece(id)`：`Tracker().Create(id, _tickCount)`。
 
-- [ ] **Step 4: 跑测试确认全绿**
+- [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
 Expected: PASS — 202 个（192 + 10）。既有 165 个测试无一改动、全部仍通过。
 
-- [ ] **Step 5: 变异验证**
+- [x] **Step 5: 变异验证**
 
 三条，每条改回后确认恢复 202 绿：
 
@@ -689,7 +689,7 @@ Expected: PASS — 202 个（192 + 10）。既有 165 个测试无一改动、�
 > 单独删第 4 步的回滚行**不会**变红，这是如实记录而非缺陷：第 2 步已确认目标空槽、第 3 步只摘源槽位、单线程无重入，回滚行在当前实现下不可达。保留它是为了让「未来改动第 2/3 步」时不至于静默丢件，所以只做组合变异，不做代码接缝（不为此改 Core 公开 API 形状）。
 
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/MotionSimulator.Core/Stations/StationContext.cs tests/MotionSimulator.Core.Tests/StationWorkpieceTests.cs
@@ -711,7 +711,7 @@ git commit -m "feat: StationContext 增加工件访问与站间移交方法"
   - `protected int DrainCompletedJobs(StationContext ctx, int lane)`
   - `HomeReset` 清空队列，`OnFault` 不清空
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```csharp
 sealed class JobStation : StepStationBase
@@ -816,12 +816,12 @@ public void OnFault_KeepsQueue()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认变红**
+- [x] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
 Expected: FAIL — `TrackJob` / `DrainCompletedJobs` 不存在（CS0103/CS1061）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 在 `StepStationBase` 内加一个私有行结构与队列：
 
@@ -839,16 +839,16 @@ readonly Dictionary<int, List<PendingJob>> _jobs = new Dictionary<int, List<Pend
 - `DrainCompletedJobs`：取 `_jobs[lane]`；**while 头部元素 `IsCompleted()` 为真**才 `RemoveAt(0)` 并调回调，遇到第一个假的立即 `return count`。
 - `HomeReset`（第 71 行那个 public 方法）在调用 `OnHomeReset(ctx)` 之前清空 `_jobs`。
 
-- [ ] **Step 4: 跑测试确认全绿**
+- [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
 Expected: PASS — 208 个（202 + 6）。
 
-- [ ] **Step 5: 变异验证**
+- [x] **Step 5: 变异验证**
 
 把 `DrainCompletedJobs` 的 `while` 改成 `for` 遍历全部已完成项 → `Drain_FiresInStartOrder_WhenCompletingOutOfOrder` 变红（第一拍会放出 3 个）。改回。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/MotionSimulator.Core/Stations/StepStationBase.cs tests/MotionSimulator.Core.Tests/WorkpieceTests.cs
@@ -871,7 +871,7 @@ git commit -m "feat: StepStationBase 增加在检作业队列与按序完成原�
   - 构造时对每个工站调用 `workpieces.RegisterStation(s.Id, s.LaneCount)`
   - 每拍构造 `StationContext` 时把 `_workpieces` 传进去（第 11 参）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```csharp
 [Fact]
@@ -954,12 +954,12 @@ static TickScheduler NewScheduler(WorkpieceTracker t, TrackerProbeStation probe 
 
 现有 `TickScheduler` 构造是 11 参（9 个必填 + `log`、`safety` 两个可选），新参数追加在 `safety` 之后。只放一个站，`CamBelt` 才不会被注册，`NgBelt` 只有 0 号流道。
 
-- [ ] **Step 2: 跑测试确认变红**
+- [x] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
 Expected: FAIL — `TickScheduler` 无 `Workpieces` 属性（CS1061）、无 `workpieces:` 命名参数（CS1739）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - 字段 `readonly WorkpieceTracker _workpieces;`；构造函数参数列表最末尾（`ISafetyEvaluator safety = null` 之后）加 `WorkpieceTracker workpieces = null`。
 - 构造体内：`_workpieces = workpieces; if (workpieces != null) foreach (var s in _stations) workpieces.RegisterStation(s.Id, s.LaneCount);`
@@ -967,12 +967,12 @@ Expected: FAIL — `TickScheduler` 无 `Workpieces` 属性（CS1061）、无 `wo
 - `TickScheduler.NewContext(...)`（约 `:203`）的 `new StationContext(...)` 末尾补 `_workpieces`。
 - `src/MotionSimulator.Simulation/ScenarioRunner.cs:107` **不改**：它按位置传 `_log, Safety`，`workpieces` 走默认 null 即可，Task 7 再接。
 
-- [ ] **Step 4: 跑测试确认全绿**
+- [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
 Expected: PASS — 212 个（208 + 4）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/MotionSimulator.Core/Scheduling/TickScheduler.cs tests/MotionSimulator.Core.Tests/WorkpieceTests.cs
@@ -997,7 +997,7 @@ git commit -m "feat: TickScheduler 持有工件追踪器并透传给每拍上下
   - `TickRecorder.Capture(TickScheduler, IIoBus, AlarmCenter, int)` 内部自行取快照，签名不变
   - `ReplayPlayer.Matches` 比较 `Workpieces`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `ReplayTests.cs` 追加：
 
@@ -1050,12 +1050,12 @@ public void Replay_WpLengthDiffers_MismatchesWithoutThrowing()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认变红**
+- [x] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
 Expected: FAIL — `TickRecord` 不接受第 8 个参数、`Workpieces` 不存在。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `TickRecord`：加字段与属性；构造 `workpieces == null ? new string[0] : (string[])workpieces.Clone()`。
 - `TickRecorder`：两个 `Capture` 重载各加尾部可选参数并透传（`Capture(TickScheduler, IIoBus, AlarmCenter, int)` 内部调用时把取到的数组传下去）。
@@ -1064,16 +1064,16 @@ Expected: FAIL — `TickRecord` 不接受第 8 个参数、`Workpieces` 不存�
 - `ReplayPlayer.Matches`：把 `SameStrings(a.Workpieces, b.Workpieces)` 并入现有 `if (!SameInts(...) || ...)` 条件。
 - `TickRecorder.Capture(TickScheduler, IIoBus, AlarmCenter, int)`：在既有 `stationSteps` 循环之后，用同样的 `for s / for lane` 顺序从 `scheduler.Workpieces` 取 `TryGet` 结果拼 `string[]`，空槽写 `""`；`scheduler.Workpieces == null` 时传 `null`。
 
-- [ ] **Step 4: 跑测试确认全绿**
+- [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
 Expected: PASS — 216 个（212 + 4）。
 
-- [ ] **Step 5: 变异验证**
+- [x] **Step 5: 变异验证**
 
 把 `ReplayPlayer.Matches` 里的 `Workpieces` 比较删掉 → `Replay_WorkpiecesDiffer_Mismatches` 变红。改回。
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add src/MotionSimulator.Simulation/TickRecorder.cs src/MotionSimulator.Simulation/ReplayPlayer.cs tests/MotionSimulator.Core.Tests/ReplayTests.cs
@@ -1092,7 +1092,7 @@ git commit -m "feat: 录制与回放增加工件展平字段，旧录制缺字�
 - Consumes: Task 5 的 `TickScheduler.Workpieces`、Task 6 的 `TickRecord.Workpieces`
 - Produces: `ScenarioRunner.Workpieces`（类型 `WorkpieceTracker`，`Build()` 后可用）；`Home()` 在全部工站 `HomeReset` 之后清空位置表
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `EndToEndTests.cs` 追加两个工站类、一个辅助方法与五个用例：
 
@@ -1218,24 +1218,24 @@ public void Recorder_FlattensWorkpiecesInStationOrder()
 }
 ```
 
-- [ ] **Step 2: 跑测试确认变红**
+- [x] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
 Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 - `Build()`：在 `new TickScheduler(...)` **之前**加 `Workpieces = new WorkpieceTracker();`，并把 `Workpieces` 作为第 12 个实参传下去（`_tickMs, _log, Safety, Workpieces`）。
 - **`NewContext(IStation)`（约 `:218-221`）的 `new StationContext(...)` 末参补 `Workpieces`** —— 这是本任务最容易漏的一条。`NewContext` 同时给 `Init`（`Build` 里）、`HomeReset`（`Home` 里）、`OnResume`（`ResumeAll` 里）供 ctx；只改 `TickScheduler.NewContext` 的话，tick 的 ctx 有 tracker 而三条生命周期钩子的 ctx 没有，工站在钩子里调工件 API 会抛 `InvalidOperationException`。顺序必须是：先建 `Workpieces`、再建 `TickScheduler`、最后 `Init`。
 - `Home()`：在 `for (int i = 0; i < _stations.Count; i++) _stations[i].HomeReset(NewContext(_stations[i]));` 循环**之后**、`for (int i = 0; i < maxTicks && ...) Step();` 循环**之前**加 `Workpieces.Clear();`。
 - 属性 `public WorkpieceTracker Workpieces { get; private set; }`；`ScenarioRunner.cs` 顶部补 `using MotionSimulator.Core.Workpieces;`。
 
-- [ ] **Step 4: 跑测试确认全绿**
+- [x] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
 Expected: PASS — 224 个（219 + 5）。
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add src/MotionSimulator.Simulation/ScenarioRunner.cs tests/MotionSimulator.Core.Tests/EndToEndTests.cs
@@ -1250,25 +1250,25 @@ git commit -m "feat: 场景运行器暴露工件追踪器，回原清空位置�
 - Modify: `AGENTS.md`
 - Modify: `docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md`
 
-- [ ] **Step 1: 改 `AGENTS.md`**
+- [x] **Step 1: 改 `AGENTS.md`**
 
 - §4 目录树：`Stations/` 之后加一行 `│   │   ├── Workpieces/  Workpiece, WorkpieceTracker`。
 - §5.2 基线：`165 个测试` → **228**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
 - §6 设计文档表：加一行 `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md | 跨工站流水与工件追踪：Workpiece、位置表、在检队列、B11–B20`。
 
-- [ ] **Step 2: 改基线 spec §4.3**
+- [x] **Step 2: 改基线 spec §4.3**
 
 在该节的「不塞进 `LaneState`」段落后补一段：
 
 > **2026-12-06 补注**：工件本身由 `Core/Workpieces/WorkpieceTracker` 承载，`LaneState` 仍不含工件字段，
 > 本条结论不变。跨工站流水的设计与契约见 `2026-12-06-cross-station-pipeline-design.md`。
 
-- [ ] **Step 3: 验证**
+- [x] **Step 3: 验证**
 
 Run: `dotnet build MotionSimulator.sln && dotnet test MotionSimulator.sln --no-build`
 Expected: 0 warning / 0 error，全部测试通过。
 
-- [ ] **Step 4: 提交**
+- [x] **Step 4: 提交**
 
 ```bash
 git add AGENTS.md docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md

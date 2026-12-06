@@ -36,6 +36,7 @@
 1. **框架版本**：net48 + C# 7.3，不得升级（Cognex VisionPro v59.2 只支持 .NET Framework）。
 2. **依赖方向**：`MotionSimulator.Simulation → MotionSimulator.Core`，单向。
    - Core 的引用集合只允许 `mscorlib`、`System`、`System.Core`（`ArchitectureTests.Core_ReferencesOnly_BaseClassLibrary` 正面白名单）。
+     SDK 自动带入的 `netstandard` / `System.Runtime` facade 一并放行——它们是 net48 参考程序集的转发层，不构成实质依赖。
    - Core 禁止 WinForms、`System.Drawing`、`Cognex.*`、`yu.Infrastructure`；禁止引用 Simulation。
 3. **确定性**：Core 不读墙钟。
    - `DateTime` / `Stopwatch` 只允许出现在 `src/MotionSimulator.Core/Clock/SystemClock.cs`；
@@ -78,7 +79,7 @@ MotionSimulator/
 
 ### 4.1 文件组织原则
 
-本仓库出现过一次「文件数远多于职责数」的膨胀：63 个手写文件承载 51 个类型、12 个关注点。原因是实现时机械执行「一个类型一个文件」，把接口、枚举、数据载体、实现各自摊成独立文件。现已合并为 45 个（src 34 + tests 11），类型、测试用例、运行行为一项未变。新增代码按下面的判据走，不要退回旧粒度。
+本仓库出现过一次「文件数远多于职责数」的膨胀：63 个手写文件承载 51 个类型、12 个关注点。原因是实现时机械执行「一个类型一个文件」，把接口、枚举、数据载体、实现各自摊成独立文件。已合并为 45 个（src 34 + tests 11），类型、测试用例、运行行为一项未变；2026-12 跨站流水再增 9 个（src 2 + tests 7），现为 54 个（src 36 + tests 18）。新增代码按下面的判据走，不要退回旧粒度。
 
 **按关注点分文件，不按类型分文件。** 判据只有一条：*这个文件将来会因为什么它自己的原因被改？* 两个类型总是一起改、改的是同一件事，就该同处一个文件；改动原因不同（一个随工艺变、一个随协议变），才拆开。
 
@@ -138,6 +139,7 @@ dotnet test  MotionSimulator.sln --no-build
 |---|---|
 | `docs/superpowers/specs/2026-11-30-runtime-mechanism-design.md` | 设计基线：遗留机制解剖、新机制、B1–B10、YAGNI、风险、验收标准 |
 | `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md` | 跨工站流水与工件追踪：`Workpiece`、位置表、在检队列、B11–B20 |
+| `docs/superpowers/plans/2026-12-06-cross-station-pipeline.md` | 跨站流水 8 个 Task 的实施计划（已完成，45 处 checkbox 已回填） |
 | `docs/superpowers/plans/2026-11-30-runtime-mechanism-implementation.md` | T1–T15 实施计划 |
 | `docs/superpowers/implementation-log.md` | 实施台账（逐任务产出与测试数、变异验证记录） |
 | `docs/superpowers/final-review.md` | 整分支评审：C1/C2、I1–I5、Minor、7 个变异实测与 5 个探针 |
@@ -156,12 +158,16 @@ dotnet test  MotionSimulator.sln --no-build
 - **新增文件前先读 §4.1**：按「改动原因」判断该不该新建文件，不要退回一个类型一个文件。
 - **提交前**：`dotnet build` 与 `dotnet test` 全绿；提交信息用中文。
 
-## 8. 当前已核实的缺口（2026-12-05）
+## 8. 当前已核实的缺口（2026-12-06）
 
 接真实工站前仍需补齐，不要误以为机制已经完备：
 
 - **设备气压检测**（`INPUT.设备气压检测`）只存在于点表，Core 中无消费者——气压异常不会停机。
+  语义未定：报警写在哪一级（全局 / 工站）、是否允许运行中降级，定清后再实现。
 - **`WiringMap` 仍是代码内硬编码表**（spec §4.6 要求独立配置文件），现场改接线表需要重新编译。
-- **B8 定位失败重试一次 / B2 恢复重设等待基准** 在 `StepStationBase` 尚无封装原语，只有 `LaneState.RetryCount` 字段。
+- **B8 定位失败重试一次**在 `StepStationBase` 尚无封装原语，只有 `LaneState.RetryCount` 字段；
+  可重试错误边界与重试间隔要等真机驱动细节才能定 API。
+  （B2 恢复重设等待基准已裁定为「注释错、实现对」并关闭，见 implementation-log 2026-12-06 条。）
 - **单站空转调试路径**未实现（spec §9）：`ScenarioRunner.Build()` 当前要求至少一个工站（空集合会抛异常）。
+- **跨站流水 B17 无变异验证**：它是「报警时不清位置表」，没有可改坏的现存代码，只有用例，见 implementation-log。
 - **UI 与真实硬件适配**（LTDMC / LS_EMC）尚未开始，属于本仓库范围之外。

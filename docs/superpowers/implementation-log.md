@@ -579,3 +579,87 @@ spec §4.4 与 §6 YAGNI 的原判断成立，本次只是把承诺的框架改�
 同号 `Goto` 也记录 → `Goto_SameStep_DoesNotRecordTransition` 红；
 `HomeReset` 不清历史 → `HomeReset_ClearsHistory` 红；
 枚举加撞号值 → `DummyStation_StepEnum_HasNoDuplicateValues` 红。
+
+## 2026-12-06 跨工站流水（`docs/superpowers/plans/2026-12-06-cross-station-pipeline.md`）
+
+> 补记：计划执行期间只落了代码与测试，本节在收尾时一次补齐。
+
+**结论：8 个 Task 全部落地，228 = 165 + 63，0 warning / 0 error。** B11–B20 与 5 条 Review Focus 逐条核对见下，全部有测试锁住；唯一例外是 B17，它是「报警时什么都不做」，没有一行现存代码可以在不新增功能的前提下改坏，只做了用例、没做变异（见末节）。
+
+### 任务进度
+
+| Task | 产出 | 提交（短哈希） | 用例 |
+|---|---|---|---|
+| 1 `Workpiece` 判定与检测记录 | `Workpieces/Workpiece.cs` | `060859c`、`9eb1f7e`、`a0d2589` | `WorkpieceTests` 7 |
+| 2 位置表 | `Workpieces/WorkpieceTracker.cs` | `b3b8efb`、`0fdc89b`、`2837a50` | `WorkpieceTrackerTests` 20 |
+| 3 `StationContext` 工件 API | 五个方法 + 未接线统一抛 `InvalidOperationException` | `2ad5d54`、`b7620ff` | `StationWorkpieceTests` 10 |
+| 4 在检作业队列 | `StepStationBase.TrackJob` / `DrainCompletedJobs` | `9599937`、`83356b7` | `StepStationJobQueueTests` 6 |
+| 5 `TickScheduler` 接线 | 构造期按 `LaneCount` 注册 + 每拍 ctx 透传 | `75e382a`、`bece3ac` | `SchedulerWorkpieceWiringTests` 4 |
+| 6 录制与回放 | `TickRecord.Workpieces`、`"wp"` 字段、`ReplayPlayer` 比较 | `e3136e0`、`bfa1e86`、`9378509`、`f099aa6` | `ReplayTests` 新增 7 |
+| 7 `ScenarioRunner` 与端到端 | 暴露 `Workpieces`、回原清表、`Step` 一拍 | `79e0ea2`、`bb0ff2a`、`eba20cc`、`a9f7e5c`、`13ecbfd` | `PipelineTests` 8 + `Step_AdvancesExactlyOneTick` 1 |
+| 8 文档同步 | `AGENTS.md` §4 / §5.2 / §6 + 基线 spec §4.3 补注 | `391e220` | 0 |
+
+计划对各 Task 的期望依次为 7 / 20 / 10 / 6 / 4 / 4 / 5（共 56 例），实际 7 / 20 / 10 / 6 / 4 / 7 / 9（共 63 例）。多出的 7 例全部来自下节的缺陷修复，不是范围扩张。
+
+### 执行中修掉的 7 处缺陷（6 个提交）
+
+| 缺陷 | 根因 | 锁住它的用例 |
+|---|---|---|
+| `NgReason` 不记录「先 Pass 后 Fail」的原因 | 写入条件写成 `if (State == Pending)`，而进入判定前 `State` 已可能是 `Pass` | `WorkpieceTests.Judge_False_AfterPass_StillRecordsReason` |
+| 一次 `Step()` 推进两拍 | `Step()` 先调 `Scheduler.Tick()`、再调 `Recorder.Capture(...)`，后者内部也 tick，返回值与录制错位 | `EndToEndTests.Step_AdvancesExactlyOneTick` |
+| `Home()` 返回后位置表不空 | 只在回原 tick 前 `Clear()` 一次；`Homing` 期间调度器仍推工站，工站上件会写回 | `PipelineTests.Home_StationPlacedWorkpieceDuringHoming_TableIsEmptyAfterReturn` |
+| 未接线时 `TryTransfer` 抛错类型不对 | 先判 `to == _id` 再取 tracker；spec §5.3.1 要求未接线时五个方法都抛 `InvalidOperationException`，且优先于参数校验 | `StationWorkpieceTests.NoTracker_AnyWorkpieceCall_ThrowsInvalidOperation` |
+| 录制解析不认转义引号与方括号 | 手写扫描只按裸字符切分，`A"B]C` 这类 ID 无法往返 | `ReplayTests.JsonRoundTrip_PreservesSpecialCharsInWorkpieceId` |
+| 含 `}` 的 ID 截断记录 | 行边界扫描不跳过字符串字面量，`A}B` 被当成记录结束 | `ReplayTests.JsonRoundTrip_PreservesBraceInWorkpieceId` |
+| 以反斜杠结尾的 ID 被误判缺收尾引号 | 收尾引号要求「零个反斜杠」，实际应为「偶数个」 | 同一 `PreservesSpecialChars` 用例的 `A\` 样本 |
+
+### 变异验证（2026-12-06 收尾补做）
+
+计划要求每个 Task 做一次变异验证，执行期间未留记录。收尾时对 Task 1–7 各补一组，实测结果：
+
+| # | Task | 改坏点 | 实测变红的用例 |
+|---|---|---|---|
+| M1 | 1 | `Judge` 每次失败都覆盖 `NgReason` | `WorkpieceTests.Judge_False_RecordsFirstReasonOnly` |
+| M2 | 2 | `TryPlace` 删掉 `_placement` 去重 | `WorkpieceTrackerTests.TryPlace_SameWorkpieceAgain_ReturnsFalse` |
+| M3 | 3 | `TryTransfer` 先摘源、再校验目标 | 3 个：`TryTransfer_IllegalTarget_ThrowsBeforeTouchingSource`、`TryTransfer_WhenDownstreamOccupied_ReturnsFalseAndKeepsUpstream`、`Pipeline_DownstreamOccupied_UpstreamNeverReleases` |
+| M4 | 4 | `DrainCompletedJobs` 只看队尾 | `StepStationJobQueueTests.Drain_FiresInStartOrder_WhenCompletingOutOfOrder` |
+| M5 | 5 | `TickScheduler.NewContext` 不传 tracker | 7 个：`Scheduler_PassesTrackerToStationContext` + 6 个 `PipelineTests` |
+| M6 | 6 | 录制写出 `"wq"` 而非 `"wp"` | 4 个：`TickRecord_SerializesWorkpieces_BetweenStepsAndInputs`、`FromJsonLines_RoundTripsWorkpieces`、两个特殊字符往返用例 |
+| M7 | 7 | 删掉 `Home()` 循环后的第二次 `Clear()` | `Home_StationPlacedWorkpieceDuringHoming_TableIsEmptyAfterReturn` |
+
+七组均为「改坏 → 全量测试变红 → `git checkout` 还原」，还原后复跑 228 例全绿。
+
+### B11–B20 核对
+
+| 条目 | 落点 | 结论 |
+|---|---|---|
+| B11 移交同一引用 | `StationWorkpieceTests.TryTransfer_MovesSameInstanceToDownstream`、`Pipeline_UpstreamReleasesBeforeVerdict_DownstreamSeesLateNg`（均 `Assert.Same`） | 锁住 |
+| B12 迟到结果可见 | `Pipeline_UpstreamReleasesBeforeVerdict_DownstreamSeesLateNg`：移交后 `wp.Judge(false)`，下一拍下游读到 `Ng` | 锁住 |
+| B13 位置表唯一事实源 | `TryPlace_SameWorkpieceAgain_ReturnsFalse`（工件唯一）、`TryPlace_OccupiedSlot_ReturnsFalseAndKeepsFirst`（槽位唯一）、`Active_IsOrderedByStationThenLane` | 锁住；未做 `Active` 遍历式去重断言，语义等价 |
+| B14 目标占用返回 false、两侧不变 | `TryTransfer_WhenDownstreamOccupied_ReturnsFalseAndKeepsUpstream`、`Pipeline_DownstreamOccupied_UpstreamNeverReleases` | 锁住 |
+| B15 回调按发起顺序 | `Drain_FiresInStartOrder_WhenCompletingOutOfOrder`（后发先至不得越过） | 锁住 |
+| B16 回原清空位置表与在检队列 | `Home_ClearsWorkpieceTable`、`Home_StationPlacedWorkpieceDuringHoming_…`、`HomeReset_ClearsQueue_AndNoCallbackFires` | 锁住 |
+| B17 报警不清位置表 | `Alarm_DoesNotClearWorkpieceTable`、`OnFault_KeepsQueue` | 锁住（无变异，理由见末节） |
+| B18 ID 唯一、重号抛 | `Create_RejectsDuplicateAndBlankId`（重复 / `null` / 空串）、`TryPlace_ForeignWorkpiece_ReturnsFalse`（同 ID 的另一实例也不行） | 锁住 |
+| B19 录制含工件 ID、旧录制容错 | 序列化顺序用例、缺字段容错用例、往返用例、特殊字符往返用例、长度不一致用例 | 锁住 |
+| B20 Core 不新增 UI 引用 | `ArchitectureTests.Core_ReferencesOnly_BaseClassLibrary`（正面白名单）、`Core_DoesNotReference_UiOrVendorAssemblies`（反向扫描） | 锁住 |
+
+### Review Focus 5 条
+
+| # | 问题 | 落点 | 结论 |
+|---|---|---|---|
+| 1 | `Create` 空串 / `null` | `Create_RejectsDuplicateAndBlankId` | 当场抛 `ArgumentException` |
+| 2 | 回原时队列有未完成作业 | `HomeReset_ClearsQueue_AndNoCallbackFires` | 清空、不触发回调 |
+| 3 | 同一工件对同一槽位 `TryPlace` 两次 | `TryPlace_SameWorkpieceAgain_ReturnsFalse` | 第二次返回 `false`，不覆盖成自己 |
+| 4 | 相邻两拍 `"wp"` 与 `"steps"` 长度不一致 | `Replay_WpLengthDiffers_MismatchesWithoutThrowing` | 解析不抛，`Matches` 判不匹配 |
+| 5 | `TryTransfer` 目标被同 tick 另一上游先填满 | `Pipeline_DownstreamOccupied_UpstreamNeverReleases`（与 B14 同源） | 先到成功；后到 `false` 且上游不动 |
+
+### 计划回填
+
+`2026-12-06-cross-station-pipeline.md` 的 45 处执行 checkbox 已全部回填为 `[x]`（此前只生成了 checkbox、未执行勾选）。
+
+### 未覆盖与遗留
+
+- **B17 无变异**：见上，它是「不做某事」，只能等后续有人误加清表代码才会变红。
+- **15 个工站迁移**（spec 风险 P5）：工站迁移时若忘记 `TryTransfer`，工件会停在上游，CT 不降反升，只能靠卡步检测（`StuckThresholdTicks`）发现；迁移时须逐站验收。
+- **真实工站工艺接口**未开始，仍在本仓库范围之外。
