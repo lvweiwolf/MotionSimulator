@@ -74,9 +74,9 @@ namespace MotionSimulator.Core.Workpieces
                 return;
             }
 
-            if (State == WorkpieceState.Pending)
-                NgReason = reason;
             State = WorkpieceState.Ng;
+            if (NgReason == null)
+                NgReason = reason;
         }
 
         public void Scrap(string reason)
