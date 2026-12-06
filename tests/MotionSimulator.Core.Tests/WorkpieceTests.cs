@@ -1,3 +1,6 @@
+using System;
+using System.Linq;
+using MotionSimulator.Core.Stations;
 using MotionSimulator.Core.Workpieces;
 using Xunit;
 
@@ -88,5 +91,115 @@ public class WorkpieceTests
         Assert.Equal("SN-123", wp.Code);
         Assert.Equal("PRO-9", wp.ProCode);
         Assert.Equal(7, wp.CreatedTick);
+    }
+}
+
+public class WorkpieceTrackerTests
+{
+    static WorkpieceTracker NewTracker()
+    {
+        return new WorkpieceTracker(new[] { (StationId.LcdBelt1, 2), (StationId.BlackBelt, 2) });
+    }
+
+    [Fact]
+    public void Create_MakesWorkpieceFindable()
+    {
+        var t = NewTracker();
+        var wp = t.Create("WP-1", 0);
+        Assert.Same(wp, t.Find("WP-1"));
+        Assert.Empty(t.Active);            // 创建不等于上机
+    }
+
+    [Fact]
+    public void Create_RejectsDuplicateAndBlankId()
+    {
+        var t = NewTracker();
+        t.Create("WP-1", 0);
+        Assert.Throws<ArgumentException>(() => t.Create("WP-1", 5));
+        Assert.Throws<ArgumentException>(() => t.Create(null, 0));
+        Assert.Throws<ArgumentException>(() => t.Create("", 0));
+    }
+
+    [Fact]
+    public void TryPlace_OccupiedSlot_ReturnsFalseAndKeepsFirst()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0); var b = t.Create("B", 0);
+        Assert.True(t.TryPlace(StationId.LcdBelt1, 0, a));
+        Assert.False(t.TryPlace(StationId.LcdBelt1, 0, b));
+        Assert.True(t.TryGet(StationId.LcdBelt1, 0, out var got));
+        Assert.Same(a, got);               // 槽位内容未被覆盖
+        Assert.Same(b, t.Find("B"));       // B 仍在 _byId，只是没上机
+    }
+
+    [Fact]
+    public void TryPlace_SameWorkpieceAgain_ReturnsFalse()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0);
+        Assert.True(t.TryPlace(StationId.LcdBelt1, 0, a));
+        Assert.False(t.TryPlace(StationId.LcdBelt1, 0, a));        // 同名槽位
+        Assert.False(t.TryPlace(StationId.LcdBelt1, 1, a));        // 换槽位也不行
+        Assert.Single(t.Active);
+    }
+
+    [Fact]
+    public void TryPlace_UnknownStation_Throws()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0);
+        Assert.Throws<ArgumentException>(() => t.TryPlace(StationId.CamBelt, 0, a));
+    }
+
+    [Fact]
+    public void TryPlace_LaneOutOfRange_Throws()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0);
+        Assert.Throws<ArgumentOutOfRangeException>(() => t.TryPlace(StationId.LcdBelt1, 2, a));
+        Assert.Throws<ArgumentOutOfRangeException>(() => t.TryPlace(StationId.LcdBelt1, -1, a));
+    }
+
+    [Fact]
+    public void TryGet_EmptySlot_ReturnsFalse()
+    {
+        var t = NewTracker();
+        Assert.False(t.TryGet(StationId.LcdBelt1, 0, out var wp));
+        Assert.Null(wp);
+    }
+
+    [Fact]
+    public void TryRemove_ClearsSlotButKeepsFindable()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0);
+        t.TryPlace(StationId.LcdBelt1, 0, a);
+        Assert.True(t.TryRemove(StationId.LcdBelt1, 0, out var got));
+        Assert.Same(a, got);
+        Assert.False(t.TryLocate("A", out _, out _));
+        Assert.Same(a, t.Find("A"));       // _byId 只增不减
+        Assert.Empty(t.Active);
+    }
+
+    [Fact]
+    public void Active_IsOrderedByStationThenLane()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0); var b = t.Create("B", 0); var c = t.Create("C", 0);
+        t.TryPlace(StationId.BlackBelt, 1, c);
+        t.TryPlace(StationId.LcdBelt1, 0, a);
+        t.TryPlace(StationId.LcdBelt1, 1, b);
+        Assert.Equal(new[] { "A", "B", "C" }, t.Active.Select(x => x.Id).ToArray());
+    }
+
+    [Fact]
+    public void Clear_EmptiesSlotsAndIndex()
+    {
+        var t = NewTracker();
+        var a = t.Create("A", 0);
+        t.TryPlace(StationId.LcdBelt1, 0, a);
+        t.Clear();
+        Assert.Empty(t.Active);
+        Assert.Null(t.Find("A"));
     }
 }
