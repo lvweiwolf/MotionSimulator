@@ -102,6 +102,8 @@ namespace MotionSimulator.Simulation
             }
 
             // 工件与步骤同序展平：外层工站数组顺序、内层流道号升序，空槽写空串。
+            // 这里按 IStation.Lanes.Length 取流道，而 tracker 按构造时注册的 LaneCount 校验；
+            // 两者相等是 IStation 的隐式契约（目前只有 StepStationBase，LaneCount 恒等于 Lanes.Length）。
             // 未注入追踪器时传 null，由 TickRecord 转成空数组。
             string[] workpieces = null;
             if (scheduler.Workpieces != null)
@@ -246,7 +248,7 @@ namespace MotionSimulator.Simulation
 
         static string ParseString(string s)
         {
-            var body = Bracketed(s, '"', '"');
+            var body = QuotedBody(s);
             var sb = new StringBuilder(body.Length);
             for (int i = 0; i < body.Length; i++)
             {
@@ -270,6 +272,28 @@ namespace MotionSimulator.Simulation
             return sb.ToString();
         }
 
+        // 收尾引号必须未被转义：引号前连续反斜杠为奇数说明它是 \" 的一部分，只有偶数个（含 0 个）
+        // 才是字符串结束。取「首个引号配首个引号」在工件 ID 含 \" 时会把内容截断。
+        static string QuotedBody(string s)
+        {
+            var start = s.IndexOf('"');
+            if (start < 0)
+                throw new FormatException("回放录制字段格式错误：" + s);
+
+            for (int i = start + 1; i < s.Length; i++)
+            {
+                if (s[i] != '"')
+                    continue;
+
+                int slashes = 0;
+                for (int k = i - 1; k > start && s[k] == '\\'; k--)
+                    slashes++;
+                if (slashes % 2 == 0)
+                    return s.Substring(start + 1, i - start - 1);
+            }
+            throw new FormatException("字符串缺少收尾引号：" + s);
+        }
+
         static int[] ParseInts(string array)
         {
             var items = SplitItems(Bracketed(array, '[', ']'));
@@ -290,17 +314,28 @@ namespace MotionSimulator.Simulation
 
         static string[] ParseStrings(string array)
         {
-            var body = Bracketed(array, '[', ']');
-            if (body.Length == 0)
-                return new string[0];
+            var open = array.IndexOf('[');
+            if (open < 0)
+                throw new FormatException("回放录制字段格式错误：" + array);
+
             var items = new List<string>();
-            int i = 0;
-            while (i < body.Length)
+            int i = open + 1;
+            while (true)
             {
-                items.Add(ParseString(body.Substring(i)));
-                i += StringLiteralLength(body, i) + 1;
+                if (i >= array.Length)
+                    throw new FormatException("回放录制字段格式错误：" + array);
+                // 只有落在字符串字面量之外的 ']' 才是数组收尾：工件 ID 里的 ']' 属于内容。
+                if (array[i] == ']')
+                    return items.ToArray();
+                if (array[i] != '"')
+                    throw new FormatException("回放录制字段格式错误：" + array);
+
+                int length = StringLiteralLength(array, i);
+                items.Add(ParseString(array.Substring(i, length)));
+                i += length;
+                if (i < array.Length && array[i] == ',')
+                    i++;
             }
-            return items.ToArray();
         }
 
         // 引号内的逗号属于内容，不能当分隔符。

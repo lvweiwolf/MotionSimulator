@@ -156,18 +156,21 @@ public class ReplayTests
         var inputs = new[] { true };
         var outputs = new[] { false };
         var alarms = new[] { "3001" };
+        var workpieces = new[] { "WP-1" };
         var r = new TickRecorder();
-        r.Capture(0, TimeSpan.Zero, "Running", steps, inputs, outputs, alarms);
+        r.Capture(0, TimeSpan.Zero, "Running", steps, inputs, outputs, alarms, workpieces);
         steps[0] = 9;
         inputs[0] = false;
         outputs[0] = true;
         alarms[0] = "9999";
+        workpieces[0] = "WP-9";
 
         var rec = r.Records[0];
         Assert.Equal(1, rec.Steps[0]);
         Assert.True(rec.Inputs[0]);
         Assert.False(rec.Outputs[0]);
         Assert.Equal("3001", rec.Alarms[0]);
+        Assert.Equal("WP-1", rec.Workpieces[0]);
 
         // 记录器每次返回同一个 TickRecord，改它等于改录制本身，这是对外可写的既定边界，此处只锁调用方入参不被卷进去。
         rec.Steps[0] = 7;
@@ -274,5 +277,30 @@ public class ReplayTests
         b.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
             new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "WP-1" });
         Assert.False(new ReplayPlayer(a.Records).Matches(new ReplayPlayer(b.Records)));
+    }
+
+    [Fact]
+    public void FromJsonLines_RoundTripsWorkpieces()
+    {
+        // 只锁「写出去」不锁「读回来」时，ParseLine 把 wp 值丢掉也能全绿。
+        var a = new TickRecorder();
+        a.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { "", "WP-1" });
+        var b = TickRecorder.FromJsonLines(a.ToJsonLines());
+        Assert.Equal(new[] { "", "WP-1" }, b.Records[0].Workpieces);
+        Assert.True(new ReplayPlayer(a.Records).Matches(new ReplayPlayer(b.Records)));
+    }
+
+    [Fact]
+    public void JsonRoundTrip_PreservesSpecialCharsInWorkpieceId()
+    {
+        // 工件 ID 是任意现场字符串：引号、方括号、反斜杠、换行都得原样往返。
+        // 解析器若把字符串里的 ']' 当数组收尾、或把 \" 当收尾引号，这条就红。
+        var id = "A\"B]C\\D\nE";
+        var r = new TickRecorder();
+        r.Capture(1, TimeSpan.FromMilliseconds(20), "Running",
+            new[] { 1 }, new[] { true }, new[] { false }, new string[0], new[] { id });
+        var b = TickRecorder.FromJsonLines(r.ToJsonLines());
+        Assert.Equal(id, b.Records[0].Workpieces[0]);
     }
 }
