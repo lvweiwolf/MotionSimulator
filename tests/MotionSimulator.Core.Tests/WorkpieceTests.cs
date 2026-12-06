@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using MotionSimulator.Core.Alarms;
+using MotionSimulator.Core.Machine;
+using MotionSimulator.Core.Scheduling;
 using MotionSimulator.Core.Stations;
 using MotionSimulator.Core.Workpieces;
 using MotionSimulator.Simulation;
@@ -430,5 +432,79 @@ public class StepStationJobQueueTests
         Assert.Empty(s.Fired);                 // 报警期间不触发回调，队列留待恢复后回收
         Assert.Equal(1, s.Drain(ctx, 0));
         Assert.Equal(new[] { "A" }, s.Fired.ToArray());
+    }
+}
+
+public class SchedulerWorkpieceWiringTests
+{
+    sealed class TrackerProbeStation : IStation
+    {
+        public TrackerProbeStation(StationId id, int lanes)
+        {
+            Id = id;
+            LaneCount = lanes;
+            Lanes = new LaneState[lanes];
+            for (int i = 0; i < lanes; i++) Lanes[i] = new LaneState();
+        }
+        public StationId Id { get; }
+        public int LaneCount { get; }
+        public string DisplayName { get { return Id.ToString(); } }
+        public LaneState[] Lanes { get; }
+        public bool IsHomeDone { get { return true; } }
+        /// <summary>工站在 Tick 里造出的工件，供用例观测 ctx 是否真的拿到了 tracker。</summary>
+        public Workpiece CreatedWorkpiece;
+        public void Init(StationContext ctx) { }
+        public void HomeReset(StationContext ctx) { }
+        public void Tick(StationContext ctx) { CreatedWorkpiece = ctx.CreateWorkpiece("P1"); }
+        public void OnFault(StationContext ctx) { }
+        public void OnResume(StationContext ctx) { }
+    }
+
+    static TickScheduler NewScheduler(WorkpieceTracker t, TrackerProbeStation probe = null)
+    {
+        var c = new VirtualClock();
+        var m = new MachinePhaseMachine();
+        m.TryTransition(MachineState.Homing, out _);   // 只有 Homing/Running 才跑工站
+        return new TickScheduler(new IStation[] { probe ?? new TrackerProbeStation(StationId.NgBelt, 1) },
+            new SimulatedIoBus(new WiringMap()), new SimulatedMotionSystem(c),
+            new ScriptedVision(c), new ScriptedDeviceChannel(c), c, m, new AlarmCenter(), 20,
+            workpieces: t);
+    }
+
+    [Fact]
+    public void Scheduler_RegistersStationsWithTracker()
+    {
+        var t = new WorkpieceTracker();
+        NewScheduler(t);
+        Assert.Throws<ArgumentException>(
+            () => t.TryPlace(StationId.CamBelt, 0, t.Create("X", 0)));   // 未注册站
+        Assert.Throws<ArgumentOutOfRangeException>(
+            () => t.TryPlace(StationId.NgBelt, 1, t.Create("Y", 0)));    // NgBelt 只有 1 道
+    }
+
+    [Fact]
+    public void Scheduler_Workpieces_IsSameInstance()
+    {
+        var t = new WorkpieceTracker();
+        Assert.Same(t, NewScheduler(t).Workpieces);
+    }
+
+    [Fact]
+    public void Scheduler_NullTracker_WorkpiecesIsNull()
+    {
+        Assert.Null(NewScheduler(null).Workpieces);
+    }
+
+    [Fact]
+    public void Scheduler_PassesTrackerToStationContext()
+    {
+        // 属性相等测不到「每拍 ctx 有没有带上 tracker」——NewContext 忘了补第 11 参时，前三个用例全绿。
+        // 用「工站里能建出工件」来观测：ctx 的 Workpieces 为 null 时 CreateWorkpiece 会抛 InvalidOperationException。
+        var t = new WorkpieceTracker();
+        var probe = new TrackerProbeStation(StationId.NgBelt, 1);
+        var sch = NewScheduler(t, probe);
+        sch.Tick();
+        Assert.NotNull(probe.CreatedWorkpiece);
+        Assert.Same(probe.CreatedWorkpiece, t.Find("P1"));
     }
 }

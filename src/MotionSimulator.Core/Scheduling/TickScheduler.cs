@@ -10,6 +10,7 @@ using MotionSimulator.Core.Machine;
 using MotionSimulator.Core.Motion;
 using MotionSimulator.Core.Stations;
 using MotionSimulator.Core.Vision;
+using MotionSimulator.Core.Workpieces;
 
 namespace MotionSimulator.Core.Scheduling
 {
@@ -31,6 +32,7 @@ namespace MotionSimulator.Core.Scheduling
         readonly int _tickMs;
         readonly ILogSink _log;
         readonly ISafetyEvaluator _safety;
+        readonly WorkpieceTracker _workpieces;
 
         readonly Dictionary<StationId, TimeSpan> _maxTickDuration = new Dictionary<StationId, TimeSpan>();
         readonly List<string> _stuckWarnings = new List<string>();
@@ -47,7 +49,7 @@ namespace MotionSimulator.Core.Scheduling
 
         public TickScheduler(IStation[] stations, IIoBus io, IMotionSystem motion, IVisionSystem vision,
             IDeviceChannel device, IClock clock, MachinePhaseMachine machine, AlarmCenter alarms, int tickMs,
-            ILogSink log = null, ISafetyEvaluator safety = null)
+            ILogSink log = null, ISafetyEvaluator safety = null, WorkpieceTracker workpieces = null)
         {
             if (stations == null)
                 throw new ArgumentNullException(nameof(stations));
@@ -73,12 +75,27 @@ namespace MotionSimulator.Core.Scheduling
             _tickMs = tickMs;
             _log = log ?? NullLogSink.Instance;
             _safety = safety;
+            _workpieces = workpieces;
+
+            // 追踪器需要知道每个站有几条流道才能校验上下机是否越界。登记放在 _stations 克隆之后，
+            // 保证登记的就是本次调度真正会跑的那批工站。
+            if (workpieces != null)
+            {
+                for (int i = 0; i < _stations.Length; i++)
+                    workpieces.RegisterStation(_stations[i].Id, _stations[i].LaneCount);
+            }
         }
 
         /// <summary>按执行顺序暴露工站，记录器据此展平步骤；顺序即构造时传入的数组顺序。</summary>
         public IReadOnlyList<IStation> Stations
         {
             get { return _stations; }
+        }
+
+        /// <summary>构造时注入的工件追踪器；未注入为 null，此时工站的工件 API 会抛 <see cref="InvalidOperationException"/>。</summary>
+        public WorkpieceTracker Workpieces
+        {
+            get { return _workpieces; }
         }
 
         /// <summary>每工站观测到的 Tick 执行耗时上界。纯性能观测，不参与任何业务判断。</summary>
@@ -200,7 +217,7 @@ namespace MotionSimulator.Core.Scheduling
 
         StationContext NewContext(IStation station, TimeSpan now, long tick)
         {
-            return new StationContext(station.Id, tick, now, _tickMs, _io, _motion, _vision, _device, _alarms, _log);
+            return new StationContext(station.Id, tick, now, _tickMs, _io, _motion, _vision, _device, _alarms, _log, _workpieces);
         }
 
         void AccumulateStuck(TimeSpan now, long tick)
