@@ -79,6 +79,8 @@ namespace MotionSimulator.Core.Scheduling
 
             // 追踪器需要知道每个站有几条流道才能校验上下机是否越界。登记放在 _stations 克隆之后，
             // 保证登记的就是本次调度真正会跑的那批工站。
+            // 传入的 tracker 必须尚未注册这些工站：重复注册会让构造函数抛 ArgumentException，
+            // 且此前已注册成功的站不会回滚，tracker 停在半注册状态。
             if (workpieces != null)
             {
                 for (int i = 0; i < _stations.Length; i++)

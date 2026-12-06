@@ -455,6 +455,8 @@ public class SchedulerWorkpieceWiringTests
         public Workpiece CreatedWorkpiece;
         public void Init(StationContext ctx) { }
         public void HomeReset(StationContext ctx) { }
+        /// <summary>每 tick 都会造同一个 ID 的工件，因此本桩只允许 tick 一次：
+        /// 第二次会在 WorkpieceTracker.Create 里因 ID 重复抛 ArgumentException。</summary>
         public void Tick(StationContext ctx) { CreatedWorkpiece = ctx.CreateWorkpiece("P1"); }
         public void OnFault(StationContext ctx) { }
         public void OnResume(StationContext ctx) { }
@@ -474,12 +476,18 @@ public class SchedulerWorkpieceWiringTests
     [Fact]
     public void Scheduler_RegistersStationsWithTracker()
     {
+        // 用 2 流道的站：注册时若把流道数写死成 1，1 号流道会不存在，下面第一条断言先红。
         var t = new WorkpieceTracker();
-        NewScheduler(t);
-        Assert.Throws<ArgumentException>(
-            () => t.TryPlace(StationId.CamBelt, 0, t.Create("X", 0)));   // 未注册站
+        NewScheduler(t, new TrackerProbeStation(StationId.NgBelt, 2));
+
+        // 注册了，且流道数取自工站声明的 LaneCount（不是写死的 1）
+        Assert.True(t.TryPlace(StationId.NgBelt, 1, t.Create("Y", 0)));
+        // 越界流道仍拒绝
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => t.TryPlace(StationId.NgBelt, 1, t.Create("Y", 0)));    // NgBelt 只有 1 道
+            () => t.TryPlace(StationId.NgBelt, 2, t.Create("Z", 0)));
+        // 未注册站仍拒绝
+        Assert.Throws<ArgumentException>(
+            () => t.TryPlace(StationId.CamBelt, 0, t.Create("X", 0)));
     }
 
     [Fact]
