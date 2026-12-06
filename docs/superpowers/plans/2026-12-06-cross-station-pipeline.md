@@ -22,7 +22,7 @@
 - 每个任务先写失败测试、跑红、再实现、跑绿；实现后做一次变异验证（改坏实现，测试必须变红）。
 - 构建与测试命令：`dotnet build MotionSimulator.sln`、`dotnet test MotionSimulator.sln --no-build`。
   `dotnet test -t:Rebuild` 不合法（MSB1008），需要重建时先 `dotnet build -t:Rebuild`。
-- 基线：**165 个测试全部通过**。本计划结束时 **220** 个（+55）。
+- 基线：**165 个测试全部通过**。本计划结束时 **221** 个（+56）。
 
 ## Review Focus
 
@@ -866,10 +866,10 @@ git commit -m "feat: StepStationBase 增加在检作业队列与按序完成原�
 **Interfaces:**
 - Consumes: Task 2 的 `WorkpieceTracker`、Task 3 的 ctx 参数
 - Produces:
-  - 构造函数尾部 `WorkpieceTracker workpieces = null`
+  - 构造函数**最末尾**（第 12 参，`safety` 之后）`WorkpieceTracker workpieces = null`
   - `public WorkpieceTracker Workpieces { get; }`
   - 构造时对每个工站调用 `workpieces.RegisterStation(s.Id, s.LaneCount)`
-  - 每拍构造 `StationContext` 时把 `_workpieces` 传进去
+  - 每拍构造 `StationContext` 时把 `_workpieces` 传进去（第 11 参）
 
 - [ ] **Step 1: 写失败测试**
 
@@ -897,9 +897,24 @@ public void Scheduler_NullTracker_WorkpiecesIsNull()
 {
     Assert.Null(NewScheduler(null).Workpieces);
 }
+
+[Fact]
+public void Scheduler_PassesTrackerToStationContext()
+{
+    // 属性相等测不到「每拍 ctx 有没有带上 tracker」——NewContext 忘了补第 11 参时，前三个用例全绿。
+    // 用「工站里能建出工件」来观测：ctx 的 Workpieces 为 null 时 CreateWorkpiece 会抛 InvalidOperationException。
+    var t = new WorkpieceTracker();
+    var probe = new TrackerProbeStation(StationId.NgBelt, 1);
+    var sch = NewScheduler(t, probe);
+    sch.Tick();
+    Assert.NotNull(probe.CreatedWorkpiece);
+    Assert.Same(probe.CreatedWorkpiece, t.Find("P1"));
+}
 ```
 
-`NewScheduler(WorkpieceTracker t)` 复用 `SchedulerTests.cs` 的构造形态（`VirtualClock` + `SimulatedIoBus` + `SimulatedMotionSystem`/`ScriptedVision`/`ScriptedDeviceChannel` + `MachinePhaseMachine` + `AlarmCenter`，`tickMs` 取 20），只放一个 1 流道的 `NgBelt` 站，`t` 作为**第 10 个**实参（末尾）传入：
+`NewScheduler(WorkpieceTracker t, TrackerProbeStation probe = null)` 复用 `SchedulerTests.cs` 的构造形态（`VirtualClock` + `SimulatedIoBus` + `SimulatedMotionSystem`/`ScriptedVision`/`ScriptedDeviceChannel` + `MachinePhaseMachine` + `AlarmCenter`，`tickMs` 取 20），只放一个 1 流道的 `NgBelt` 站。
+
+**参数位置（2026-12-06 实现前修正）**：`TickScheduler` 真实构造是 **11 参**——`(stations, io, motion, vision, device, clock, machine, alarms, tickMs, ILogSink log = null, ISafetyEvaluator safety = null)`。现有调用点（`src/MotionSimulator.Simulation/ScenarioRunner.cs:107`、`tests/MotionSimulator.Core.Tests/SafetyTests.cs:172`、`:204`）用**位置参数**把 `log` / `safety` 传在第 10、11 位，所以 `workpieces` 只能追加在 `safety` 之后（第 12 参）；若插在 `tickMs` 之后，上述三处会把 `_log` 塞进 `WorkpieceTracker` 形参、直接编译失败（CS1503）。测试里用命名参数 `workpieces: t` 跳过两个可选项。
 
 ```csharp
 sealed class TrackerProbeStation : IStation
@@ -916,42 +931,46 @@ sealed class TrackerProbeStation : IStation
     public string DisplayName { get { return Id.ToString(); } }
     public LaneState[] Lanes { get; }
     public bool IsHomeDone { get { return true; } }
+    /// <summary>工站在 Tick 里造出的工件，供用例观测 ctx 是否真的拿到了 tracker。</summary>
+    public Workpiece CreatedWorkpiece;
     public void Init(StationContext ctx) { }
     public void HomeReset(StationContext ctx) { }
-    public void Tick(StationContext ctx) { }
+    public void Tick(StationContext ctx) { CreatedWorkpiece = ctx.CreateWorkpiece("P1"); }
     public void OnFault(StationContext ctx) { }
     public void OnResume(StationContext ctx) { }
 }
 
-static TickScheduler NewScheduler(WorkpieceTracker t)
+static TickScheduler NewScheduler(WorkpieceTracker t, TrackerProbeStation probe = null)
 {
     var c = new VirtualClock();
     var m = new MachinePhaseMachine();
     m.TryTransition(MachineState.Homing, out _);   // 只有 Homing/Running 才跑工站
-    return new TickScheduler(new IStation[] { new TrackerProbeStation(StationId.NgBelt, 1) },
+    return new TickScheduler(new IStation[] { probe ?? new TrackerProbeStation(StationId.NgBelt, 1) },
         new SimulatedIoBus(new WiringMap()), new SimulatedMotionSystem(c),
-        new ScriptedVision(c), new ScriptedDeviceChannel(c), c, m, new AlarmCenter(), 20, t);
+        new ScriptedVision(c), new ScriptedDeviceChannel(c), c, m, new AlarmCenter(), 20,
+        workpieces: t);
 }
 ```
 
-现有 `TickScheduler` 构造是 **9 个参数**（`stations, io, motion, vision, device, clock, machine, alarms, tickMs`），新参数追加在 `tickMs` 之后。只放一个站，`CamBelt` 才不会被注册，`NgBelt` 只有 0 号流道。
+现有 `TickScheduler` 构造是 11 参（9 个必填 + `log`、`safety` 两个可选），新参数追加在 `safety` 之后。只放一个站，`CamBelt` 才不会被注册，`NgBelt` 只有 0 号流道。
 
 - [ ] **Step 2: 跑测试确认变红**
 
 Run: `dotnet build MotionSimulator.sln`
-Expected: FAIL — `TickScheduler` 无 12 参构造、无 `Workpieces`（CS0246/CS1501）。
+Expected: FAIL — `TickScheduler` 无 `Workpieces` 属性（CS1061）、无 `workpieces:` 命名参数（CS1739）。
 
 - [ ] **Step 3: 实现**
 
-- 字段 `readonly WorkpieceTracker _workpieces;`；构造函数末尾（`int tickMs` 之后）加 `WorkpieceTracker workpieces = null`。
+- 字段 `readonly WorkpieceTracker _workpieces;`；构造函数参数列表最末尾（`ISafetyEvaluator safety = null` 之后）加 `WorkpieceTracker workpieces = null`。
 - 构造体内：`_workpieces = workpieces; if (workpieces != null) foreach (var s in _stations) workpieces.RegisterStation(s.Id, s.LaneCount);`
 - 属性 `public WorkpieceTracker Workpieces { get { return _workpieces; } }`。
-- 找到构造 `StationContext` 的位置，末参补 `_workpieces`。
+- `TickScheduler.NewContext(...)`（约 `:203`）的 `new StationContext(...)` 末尾补 `_workpieces`。
+- `src/MotionSimulator.Simulation/ScenarioRunner.cs:107` **不改**：它按位置传 `_log, Safety`，`workpieces` 走默认 null 即可，Task 7 再接。
 
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 211 个（208 + 3）。
+Expected: PASS — 212 个（208 + 4）。
 
 - [ ] **Step 5: 提交**
 
@@ -1048,7 +1067,7 @@ Expected: FAIL — `TickRecord` 不接受第 8 个参数、`Workpieces` 不存�
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 215 个（211 + 4）。
+Expected: PASS — 216 个（212 + 4）。
 
 - [ ] **Step 5: 变异验证**
 
@@ -1213,7 +1232,7 @@ Expected: FAIL — `ScenarioRunner` 没有 `Workpieces`（CS1061）。
 - [ ] **Step 4: 跑测试确认全绿**
 
 Run: `dotnet test MotionSimulator.sln --no-build`
-Expected: PASS — 220 个（215 + 5）。
+Expected: PASS — 221 个（216 + 5）。
 
 - [ ] **Step 5: 提交**
 
@@ -1233,7 +1252,7 @@ git commit -m "feat: 场景运行器暴露工件追踪器，回原清空位置�
 - [ ] **Step 1: 改 `AGENTS.md`**
 
 - §4 目录树：`Stations/` 之后加一行 `│   │   ├── Workpieces/  Workpiece, WorkpieceTracker`。
-- §5.2 基线：`156 个测试` → **220**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
+- §5.2 基线：`165 个测试` → **221**（按 Task 7 完成后的真实数字写，跑一次 `dotnet test` 确认后再填）。
 - §6 设计文档表：加一行 `docs/superpowers/specs/2026-12-06-cross-station-pipeline-design.md | 跨工站流水与工件追踪：Workpiece、位置表、在检队列、B11–B20`。
 
 - [ ] **Step 2: 改基线 spec §4.3**
@@ -1260,7 +1279,7 @@ git commit -m "docs: 同步工件追踪的目录与测试基线"
 ## 完成标准
 
 - `dotnet build MotionSimulator.sln` → 0 warning / 0 error。
-- `dotnet test MotionSimulator.sln --no-build` → 220 个全部通过（原 165 + 55）。
+- `dotnet test MotionSimulator.sln --no-build` → 221 个全部通过（原 165 + 56）。
 - `ArchitectureTests` 全绿（Core 引用白名单未被破坏）。
 - 8 个任务各自有独立的提交，历史可逐任务回退。
 
